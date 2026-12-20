@@ -12,7 +12,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '7'
+const VERSION = '8'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -144,7 +144,8 @@ const views = {
     <div class="top"><h1>Ma bibliothèque</h1>
       <button class="icon" data-act="add" aria-label="Ajouter un livre à la main">${icon('plus')}</button>
       <button class="icon ${filtering ? 'on' : ''}" data-act="filters" aria-label="Filtrer et trier">${icon('filter')}</button></div>
-    <input type="search" id="search" placeholder="Titre, auteur, série, éditeur…" aria-label="Rechercher" value="${esc(search)}" autocomplete="off" autocorrect="off" enterkeyhint="search">
+    <div class="searchbox"><input type="search" id="search" placeholder="Titre, auteur, série, éditeur…" aria-label="Rechercher" value="${esc(search)}" autocomplete="off" autocorrect="off" enterkeyhint="search">
+      <button type="button" class="erase" data-act="erase" aria-label="Effacer la recherche" ${search ? '' : 'hidden'}>${icon('x')}</button></div>
     <div class="chips">${chips.map(([id, name]) => `<button class="chip" data-act="chip" data-id="${esc(id)}" aria-pressed="${filters.rubrique === id}">${esc(name)}</button>`).join('')}</div>
     <div id="results">${results()}</div>`
   },
@@ -849,6 +850,12 @@ const actions = {
   returned: id => giveBack(books.find(b => b.id === id)),
   chip: id => { filters.rubrique = id; render() },
   clear: () => { search = ''; filters = noFilters(); render() },
+  erase: () => {
+    const field = $('#search')
+    search = field.value = ''
+    $('.erase').hidden = true
+    $('#results').innerHTML = results()
+  },
   'open-rubrique': id => { filters = { ...noFilters(), rubrique: id }; search = ''; tab = 'library'; render(); scrollTo(0, 0) },
   'new-rubrique': () => editRubrique(),
   'edit-rubrique': id => editRubrique(rubriques.find(r => r.id === id)),
@@ -868,8 +875,11 @@ document.addEventListener('click', event => {
 document.addEventListener('input', event => {
   if (event.target.id !== 'search') return
   search = event.target.value
+  $('.erase').hidden = !search
   $('#results').innerHTML = results()
 })
+// La croix ne ferme pas le clavier : le champ garde la main.
+document.addEventListener('pointerdown', event => { if (event.target.closest('.erase') && document.activeElement?.id === 'search') event.preventDefault() })
 document.addEventListener('keydown', event => { if (event.target.id === 'search' && event.key === 'Enter') event.target.blur() })
 document.addEventListener('change', event => { if (event.target.id === 'import' && event.target.files[0]) importBackup(event.target.files[0]) })
 
