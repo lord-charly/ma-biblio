@@ -13,7 +13,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '9'
+const VERSION = '10'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -103,14 +103,15 @@ document.addEventListener('error', event => {
   coverCache(cache => cache.delete(url))
 }, true)
 
-const row = book => `<div class="row">
-  <button class="open" data-act="book" data-id="${esc(book.id)}">${cover(book)}<span class="text">
+// Glisser à droite : supprimer. Glisser à gauche : marquer comme lu (ou non lu).
+const row = book => `<div class="row swipe" data-id="${esc(book.id)}">
+  <div class="behind" aria-hidden="true"><span class="del">Supprimer</span><span class="mark">${book.read ? 'Non lu' : 'Lu'}</span></div>
+  <div class="slide"><button class="open" data-act="book" data-id="${esc(book.id)}">${cover(book)}<span class="text">
     <b>${esc(book.title)}</b>
     ${seriesLine(book) ? `<span>${esc(seriesLine(book))}</span>` : ''}
     ${book.authors ? `<span class="muted">${esc(book.authors)}</span>` : ''}
     ${book.borrower ? `<span class="lent">Prêté à ${esc(book.borrower)}</span>` : ''}
-  </span></button>
-  <button class="read" data-act="read" data-id="${esc(book.id)}" aria-pressed="${book.read}" aria-label="Lu : ${esc(book.title)}"><i>${icon('check')}</i></button>
+  </span>${book.read ? `<i class="seen" role="img" aria-label="Lu">${icon('check')}</i>` : ''}</button></div>
 </div>`
 
 function visibleBooks() {
@@ -425,16 +426,72 @@ async function showBook(id) {
     else if (action === 'lend') await lend(current)
     else if (action === 'return') await giveBack(current)
     else if (action === 'delete') {
-      if (await ask(`Supprimer « ${current.title} » ?`, 'Le livre sera retiré de votre bibliothèque.', 'Supprimer')) {
-        await commit({ deleteBooks: [id] })
-        books = books.filter(b => b.id !== id)
-        dropCover(current.cover)
-        render()
-        return
-      }
+      if (await removeBook(current)) return
     } else return
   }
 }
+
+async function removeBook(book) {
+  if (!await ask(`Supprimer « ${book.title} » ?`, 'Le livre sera retiré de votre bibliothèque.', 'Supprimer')) return false
+  await commit({ deleteBooks: [book.id] })
+  books = books.filter(b => b.id !== book.id)
+  dropCover(book.cover)
+  render()
+  return true
+}
+
+// ---------- Glisser un livre de la liste ----------
+
+let swipe = null
+let swiped = false
+const SWIPE = 90
+document.addEventListener('pointerdown', event => {
+  const line = event.target.closest('#results .swipe')
+  if (!line || swipe || event.button > 0) return
+  swipe = { line, slide: $('.slide', line), id: line.dataset.id, pointer: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, sideways: null }
+})
+document.addEventListener('pointermove', event => {
+  if (!swipe || event.pointerId !== swipe.pointer) return
+  const dx = event.clientX - swipe.x
+  const dy = event.clientY - swipe.y
+  // Le premier mouvement net décide : de côté, on glisse le livre ; vers le haut ou le bas, la page défile.
+  if (swipe.sideways === null && Math.hypot(dx, dy) > 10) {
+    swipe.sideways = Math.abs(dx) > Math.abs(dy) * 1.3
+    if (!swipe.sideways) return (swipe = null)
+    swipe.line.setPointerCapture?.(event.pointerId)
+    swipe.line.classList.add('moving')
+  }
+  if (!swipe.sideways) return
+  swipe.dx = dx
+  swipe.slide.style.transform = `translateX(${dx}px)`
+  swipe.line.classList.toggle('to-delete', dx > 0)
+  swipe.line.classList.toggle('armed', Math.abs(dx) > SWIPE)
+})
+const endSwipe = async event => {
+  if (!swipe || event.pointerId !== swipe.pointer) return
+  const { line, slide, id, dx, sideways } = swipe
+  swipe = null
+  if (!sideways) return
+  // Le doigt levé après un glissement ne doit pas ouvrir la fiche.
+  swiped = true
+  setTimeout(() => { swiped = false }, 400)
+  line.classList.remove('moving', 'armed')
+  const book = books.find(b => b.id === id)
+  const done = event.type === 'pointerup' && Math.abs(dx) > SWIPE && book
+  slide.style.transform = done && dx > 0 ? 'translateX(100%)' : ''
+  if (!done) return
+  if (dx > 0) {
+    if (!await removeBook(book)) slide.style.transform = ''
+  } else {
+    await saveBook({ ...book, read: !book.read })
+    toast(book.read ? 'Marqué comme non lu' : 'Marqué comme lu')
+  }
+}
+document.addEventListener('pointerup', endSwipe)
+document.addEventListener('pointercancel', endSwipe)
+document.addEventListener('click', event => {
+  if (swiped && event.target.closest('#results .swipe')) { event.preventDefault(); event.stopImmediatePropagation() }
+}, true)
 
 async function lend(book) {
   const names = [...new Set(books.map(b => b.borrower).filter(Boolean))].sort(compare)

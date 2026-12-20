@@ -49,17 +49,27 @@ input[type=search]::-webkit-search-cancel-button { -webkit-appearance: none; dis
 .count { color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; align-items: center; min-height: 32px; }
 
 .row { display: flex; align-items: center; border-bottom: 1px solid var(--line); content-visibility: auto; contain-intrinsic-size: auto 103px; }
-.row .open { flex: 1; min-width: 0; display: flex; gap: 14px; padding: 12px 0; text-align: left; }
+.row.swipe { display: block; position: relative; overflow: hidden; margin: 0 -16px; touch-action: pan-y; }
+.swipe .slide { position: relative; display: flex; align-items: center; padding: 0 16px; background: var(--bg); transition: transform .25s ease; }
+.swipe.moving .slide { transition: none; }
+.swipe .behind { position: absolute; inset: 0; display: flex; justify-content: space-between; align-items: center; padding: 0 22px;
+  background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.swipe.to-delete .behind { background: var(--danger); }
+.swipe .behind span { opacity: .55; transition: opacity .15s, transform .15s; }
+.swipe.armed .behind span { opacity: 1; transform: scale(1.08); }
+.swipe:not(.to-delete) .del, .swipe.to-delete .mark { visibility: hidden; }
+.row .open { flex: 1; min-width: 0; display: flex; gap: 14px; padding: 12px 0; text-align: left; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.swipe .open { align-items: center; border-bottom: 1px solid var(--line); }
+.swipe .open .text { flex: 1; align-self: start; }
+.row.swipe { border-bottom: 0; }
+.seen { flex: none; width: 24px; height: 24px; margin-right: 4px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); }
+.seen svg { width: 18px; height: 18px; stroke-width: 2.6; }
 .text { min-width: 0; display: grid; gap: 2px; align-content: start; }
 .text b { font-size: 17px; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .text span { font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .text .wrap { white-space: normal; }
 .muted { color: var(--muted); }
 .lent { color: var(--danger); font-weight: 600; }
-.read { width: 48px; height: 56px; display: grid; place-items: center; flex: none; }
-.read i { width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--muted); display: grid; place-items: center; color: transparent; }
-.read[aria-pressed=true] i { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.read svg { stroke-width: 2.6; }
 
 .cover { display: block; position: relative; flex: none; width: var(--w, 54px); aspect-ratio: 1 / 1.45; border-radius: 4px; overflow: hidden; background: var(--c); color: #fff;
   box-shadow: 0 1px 4px rgb(0 0 0 / .25); font: 600 calc(var(--w, 54px) / 7.5)/1.2 ui-serif, Georgia, serif; text-align: left; }
