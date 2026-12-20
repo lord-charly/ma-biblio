@@ -12,7 +12,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '6'
+const VERSION = '7'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -629,9 +629,22 @@ async function importBackup(file) {
   let data
   try { data = JSON.parse(await file.text()) } catch { /* message ci-dessous */ }
   if (data?.app !== 'ma-biblio' || !Array.isArray(data.books) || !Array.isArray(data.rubriques)) return toast("Ce fichier n'est pas une sauvegarde de Ma Biblio.")
-  const newBooks = data.books.filter(b => b?.id && b.title).map(cleanBook)
-  const newRubriques = data.rubriques.filter(r => r?.id && r.name).map(cleanRubrique)
-  if (!await ask(`Restaurer ${plural(newBooks.length, 'livre')} ?`, 'Ils seront ajoutés à votre bibliothèque. Un livre déjà présent reprendra sa version sauvegardée.', 'Restaurer', false)) return
+  // Une rubrique du même nom existe déjà : ses livres y vont.
+  const sameRubrique = new Map()
+  const newRubriques = data.rubriques.filter(r => r?.id && r.name).map(cleanRubrique).filter(r => {
+    const twin = rubriques.find(x => x.id !== r.id && fold(x.name) === fold(r.name))
+    if (twin) sameRubrique.set(r.id, twin.id)
+    return !twin
+  })
+  // Un livre déjà là sous un autre identifiant (même ISBN) n'est pas ajouté une seconde fois.
+  const isbns = new Map(books.filter(b => b.isbn).map(b => [b.isbn, b.id]))
+  const all = data.books.filter(b => b?.id && b.title).map(cleanBook)
+  const newBooks = all.filter(b => !(b.isbn && isbns.has(b.isbn) && isbns.get(b.isbn) !== b.id))
+  for (const book of newBooks) book.rubrique = sameRubrique.get(book.rubrique) ?? book.rubrique
+  const skipped = all.length - newBooks.length
+  if (!newBooks.length) return toast(`Ces ${plural(all.length, 'livre')} sont déjà dans votre bibliothèque.`)
+  if (!await ask(`Restaurer ${plural(newBooks.length, 'livre')} ?`, 'Ils seront ajoutés à votre bibliothèque. Un livre déjà présent reprendra sa version sauvegardée.'
+    + (skipped ? ` ${skipped > 1 ? `${skipped} autres sont` : 'Un autre est'} déjà dans votre bibliothèque et ne ${skipped > 1 ? 'seront' : 'sera'} pas ajouté${skipped > 1 ? 's' : ''} en double.` : ''), 'Restaurer', false)) return
   await commit({ books: newBooks, rubriques: newRubriques })
   await load()
   render()
