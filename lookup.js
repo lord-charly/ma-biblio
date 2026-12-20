@@ -1,4 +1,4 @@
-// Recherche d'un livre par ISBN : Bibliothèque nationale de France, puis Open Library.
+// Recherche d'un livre : Bibliothèque nationale de France et Open Library, puis Sudoc en secours.
 
 const check13 = body => String((10 - [...body].reduce((sum, d, i) => sum + d * (i % 2 ? 3 : 1), 0) % 10) % 10)
 const check10 = body => {
@@ -32,17 +32,23 @@ function detectKind(hints, isComic, originalLanguage) {
   return 'livre'
 }
 
-async function get(url) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(12000) })
+async function get(url, timeout = 12000) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(timeout) })
   if (!response.ok) throw new Error(`Erreur ${response.status}`)
   return response
 }
 
-/** Lit une notice au format UNIMARC. Renvoie null si elle est vide. */
+/** Lit toutes les notices UNIMARC d'une réponse (BnF ou Sudoc). */
 export function parseUnimarc(xml) {
   const doc = new DOMParser().parseFromString(xml, 'text/xml')
   if (doc.querySelector('parsererror')) throw new Error('Réponse illisible')
-  const fields = [...doc.getElementsByTagNameNS('*', 'datafield')].map(node => ({
+  return [...doc.getElementsByTagNameNS('*', 'record')]
+    .filter(record => [...record.children].some(child => child.localName === 'datafield'))
+    .map(parseRecord).filter(Boolean)
+}
+
+function parseRecord(record) {
+  const fields = [...record.getElementsByTagNameNS('*', 'datafield')].map(node => ({
     tag: node.getAttribute('tag'),
     subs: [...node.children].map(sub => [
       sub.getAttribute('code'),
@@ -85,17 +91,39 @@ export function parseUnimarc(xml) {
   const hints = [...all('225', '410', '461').flatMap(field => [sub(field, 'a'), sub(field, 't')]),
     info.publisher, ...genres.filter(genre => /manga/i.test(genre))]
   info.kind = detectKind(hints, isComic, sub(all('101')[0], 'c'))
-  info.ark = doc.getElementsByTagNameNS('*', 'recordIdentifier')[0]?.textContent.trim() ?? ''
+  info.ark = record.parentElement?.parentElement?.getElementsByTagNameNS('*', 'recordIdentifier')[0]?.textContent.trim() ?? ''
+  info.isbn = all('010', '073').map(field => normalizeISBN(sub(field, 'a'))).find(Boolean) ?? ''
   return info
 }
 
 async function fromBnF(isbn) {
   const old = toISBN10(isbn)
   const query = `bib.isbn adj "${isbn}"` + (old ? ` or bib.isbn adj "${old}"` : '')
+  return (await searchBnF(query, 1, 12000))[0] ?? null
+}
+
+async function searchBnF(query, maximumRecords, timeout) {
   const params = new URLSearchParams({
-    version: '1.2', operation: 'searchRetrieve', recordSchema: 'unimarcxchange', maximumRecords: '1', query,
+    version: '1.2', operation: 'searchRetrieve', recordSchema: 'unimarcxchange', maximumRecords, query,
   })
-  return parseUnimarc(await (await get(`https://catalogue.bnf.fr/api/SRU?${params}`)).text())
+  return parseUnimarc(await (await get(`https://catalogue.bnf.fr/api/SRU?${params}`, timeout)).text())
+}
+
+async function fromSudoc(isbn) {
+  const response = await fetch(`https://www.sudoc.fr/services/isbn2ppn/${isbn}`, { signal: AbortSignal.timeout(12000) })
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error(`Erreur ${response.status}`)
+  const ppn = (await response.text()).match(/<ppn>([\dX]+)<\/ppn>/)?.[1]
+  return ppn ? parseUnimarc(await (await get(`https://www.sudoc.fr/${ppn}.xml`)).text())[0] ?? null : null
+}
+
+/** Recherche libre par titre, série ou auteur. Les BD et manga d'abord, puis par série et tome. */
+export async function searchBooks(text) {
+  const words = text.replace(/["\\]/g, ' ').trim()
+  const compare = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' }).compare
+  const found = (await searchBnF(`bib.anywhere all "${words}"`, 60, 25000)).filter(info => info.isbn)
+  return found.sort((a, b) => (a.kind === 'livre') - (b.kind === 'livre')
+    || compare(a.series || a.title, b.series || b.title) || compare(a.volume, b.volume))
 }
 
 async function fromOpenLibrary(isbn) {
@@ -112,10 +140,15 @@ async function fromOpenLibrary(isbn) {
 
 /** null = livre inconnu. Lève une erreur si un catalogue en panne empêche de conclure. */
 export async function findBook(isbn) {
-  const [bnf, open] = await Promise.allSettled([fromBnF(isbn), fromOpenLibrary(isbn)])
-  const main = bnf.value ?? open.value
+  const settle = async work => (await Promise.allSettled([work]))[0]
+  const openTask = settle(fromOpenLibrary(isbn))
+  const bnf = await settle(fromBnF(isbn))
+  // Le Sudoc donne la série et le tome, pas toujours Open Library : il passe avant.
+  const sudoc = bnf.value ? null : await settle(fromSudoc(isbn))
+  const open = await openTask
+  const main = bnf.value ?? sudoc?.value ?? open.value
   if (!main) {
-    const failure = [bnf, open].find(result => result.status === 'rejected')
+    const failure = [bnf, sudoc, open].find(result => result.status === 'rejected')
     if (failure) throw failure.reason
     return null
   }

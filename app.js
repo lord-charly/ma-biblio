@@ -1,5 +1,5 @@
 import { loadAll, write } from './store.js'
-import { normalizeISBN, findBook, findCover } from './lookup.js'
+import { normalizeISBN, findBook, findCover, searchBooks } from './lookup.js'
 import { Camera, readImage } from './scanner.js'
 
 const $ = (selector, root = document) => root.querySelector(selector)
@@ -225,6 +225,7 @@ function bookForm(book, { isNew, message } = {}) {
   const input = (name, label, extra = '') => `<label>${label}<input name="${name}" value="${esc(book[name])}" autocomplete="off" ${extra}></label>`
   return openSheet($('#sheet'), `<form>${bar(isNew ? 'Nouveau livre' : 'Modifier', isNew ? 'Ajouter' : 'Enregistrer')}
     ${message ? `<p class="notice">${esc(message)}</p>` : ''}
+    ${isNew ? `<div class="finder"><input type="search" id="find-text" placeholder="Titre, série ou auteur" aria-label="Chercher un livre par titre, série ou auteur" autocomplete="off" enterkeyhint="search"><button type="button" class="secondary" id="find-go">Chercher</button></div><div id="found" role="status"></div>` : ''}
     <div class="fields"><div class="cover-edit"><span id="cover-preview" style="--w:76px"></span><label class="filebtn"><span></span><input type="file" accept="image/*" id="cover-file"></label></div>
     ${input('title', 'Titre', 'required')}
     ${input('authors', 'Auteurs, séparés par une virgule')}
@@ -246,6 +247,7 @@ function bookForm(book, { isNew, message } = {}) {
     $('#cover-file').onchange = async event => {
       try { coverUrl = await shrinkImage(event.target.files[0]); preview() } catch { toast("Cette image n'a pas pu être lue.") }
     }
+    if (isNew) setupFinder(form, url => { coverUrl = url; preview() })
     form.onsubmit = event => {
       event.preventDefault()
       const result = { ...book, cover: coverUrl, read: form.read.checked }
@@ -255,6 +257,46 @@ function bookForm(book, { isNew, message } = {}) {
       close(result)
     }
   })
+}
+
+/** Recherche par titre dans la fiche : utile quand l'ISBN de l'exemplaire n'est pas au catalogue. */
+function setupFinder(form, setCover) {
+  const box = $('#found')
+  const input = $('#find-text')
+  let run = 0
+  const go = async () => {
+    const text = input.value.trim()
+    if (text.length < 2) return
+    const current = ++run
+    input.blur()
+    box.innerHTML = '<p class="muted">Recherche…</p>'
+    let found
+    try { found = await searchBooks(text) } catch (error) {
+      console.warn(error)
+      if (current === run) box.innerHTML = "<p>Le catalogue n'a pas répondu. Réessayez dans un instant.</p>"
+      return
+    }
+    if (current !== run) return
+    box.innerHTML = found.length ? found.map((info, index) => `<button type="button" data-index="${index}"><b>${esc(info.title)}</b>
+      <span>${esc([seriesLine(info), info.publisher, info.year].filter(Boolean).join(' · '))}</span></button>`).join('')
+      : "<p>Aucun livre trouvé. Essayez avec moins de mots, ou remplissez la fiche à la main.</p>"
+    box.onclick = async event => {
+      const info = found[event.target.closest('button')?.dataset.index]
+      if (!info) return
+      const choice = ++run
+      for (const key of ['title', 'series', 'volume', 'publisher', 'year']) form.elements[key].value = info[key]
+      form.elements.authors.value = info.authors.join(', ')
+      if (rubriques.some(r => r.id === info.kind)) form.rubrique.value = info.kind
+      // L'ISBN scanné est celui de l'exemplaire : on le garde.
+      form.elements.isbn.value ||= info.isbn
+      box.innerHTML = ''
+      setCover('')
+      const url = await findCover(info.isbn, info.ark)
+      if (choice === run && form.isConnected) setCover(url)
+    }
+  }
+  $('#find-go').onclick = go
+  input.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); go() } }
 }
 
 async function shrinkImage(file) {
@@ -438,10 +480,10 @@ async function handleISBN(isbn) {
         book.authors = info.authors.join(', ')
         book.rubrique = rubriques.some(r => r.id === info.kind) ? info.kind : ''
         book.cover = await findCover(isbn, info.ark)
-      } else message = 'Ce livre est inconnu des catalogues. Complétez sa fiche à la main.'
+      } else message = `Les catalogues ne connaissent pas le numéro ${isbn}. Cherchez le livre par son titre, ou complétez la fiche à la main.`
     } catch (error) {
       console.warn(error)
-      message = "Le catalogue n'a pas répondu. Vérifiez votre connexion, ou complétez la fiche à la main."
+      message = `Un catalogue n'a pas répondu pour le numéro ${isbn}. Vérifiez votre connexion et rescannez, ou cherchez par titre.`
     }
     // L'utilisateur a fermé le scanner pendant la recherche.
     if (!scanner.open) return
@@ -570,4 +612,8 @@ try {
   $('#view').innerHTML = '<div class="empty"><b>Impossible d\'ouvrir la bibliothèque</b><p>Le stockage est bloqué. Quittez la navigation privée, puis rouvrez l\'app.</p></div>'
 }
 navigator.storage?.persist?.()
+if (navigator.serviceWorker?.controller) {
+  // Une mise à jour vient de s'installer : on recharge, sauf si une fiche est ouverte.
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!$('dialog[open]')) location.reload() }, { once: true })
+}
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.warn)

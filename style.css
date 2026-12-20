@@ -127,3 +127,8 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 #toast { position: fixed; left: 50%; bottom: calc(100px + var(--safe-b)); transform: translate(-50%, 20px); opacity: 0; pointer-events: none; background: var(--ink); color: var(--bg); padding: 10px 18px; border-radius: 22px; font-size: 15px; transition: .2s; max-width: 90vw; }
 #toast.on { opacity: 1; transform: translate(-50%, 0); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+.finder { display: flex; gap: 8px; margin-bottom: 10px; }
+#found { max-height: 45vh; overflow-y: auto; margin-bottom: 14px; }
+#found button { width: 100%; display: grid; text-align: left; padding: 10px 4px; border-bottom: 1px solid var(--line); min-height: 48px; }
+#found span { font-size: 14px; color: var(--muted); }
