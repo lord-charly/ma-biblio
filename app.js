@@ -2,6 +2,7 @@ import { loadAll, write, getAccount, countPending, forgetAccount } from './store
 import { link, sync } from './sync.js'
 import { normalizeISBN, findBook, findCover, searchBooks } from './lookup.js'
 import { Camera, readImage, prepare } from './scanner.js'
+import { needsFrench, withFrench } from './translate.js'
 
 const $ = (selector, root = document) => root.querySelector(selector)
 const esc = text => String(text ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
@@ -12,7 +13,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '8'
+const VERSION = '9'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -264,6 +265,7 @@ function bookForm(book, { isNew, message, coverTask } = {}) {
     ${isNew ? `<div class="finder"><input type="search" id="find-text" placeholder="Titre, série ou auteur" aria-label="Chercher un livre par titre, série ou auteur" autocomplete="off" enterkeyhint="search"><button type="button" class="secondary" id="find-go">Chercher</button></div><div id="found" role="status"></div>` : ''}
     <div class="fields"><div class="cover-edit"><span id="cover-preview" style="--w:76px"></span><label class="filebtn"><span></span><input type="file" accept="image/*" id="cover-file"></label></div>
     ${input('title', 'Titre', 'required')}
+    <button type="button" class="translate" id="to-french" hidden>Ajouter le titre français</button>
     ${input('authors', 'Auteurs, séparés par une virgule')}
     <label>Rubrique<select name="rubrique">${option('', 'Sans rubrique', book.rubrique)}${rubriques.map(r => option(r.id, r.name, book.rubrique)).join('')}</select></label>
     <label class="toggle">J'ai lu ce livre<input type="checkbox" name="read" ${book.read ? 'checked' : ''}></label>
@@ -287,6 +289,24 @@ function bookForm(book, { isNew, message, coverTask } = {}) {
     }
     showSeries()
     form.elements.series.oninput = showSeries
+    // Titre japonais tapé ou déjà enregistré : sa traduction se met devant, l'original entre parenthèses.
+    const translateButton = $('#to-french')
+    const showTranslate = () => { translateButton.hidden = !needsFrench(form.elements.title.value) }
+    showTranslate()
+    form.elements.title.oninput = showTranslate
+    translateButton.onclick = async () => {
+      const original = form.elements.title.value
+      translateButton.disabled = true
+      translateButton.textContent = 'Traduction…'
+      const result = await withFrench(original)
+      translateButton.disabled = false
+      translateButton.textContent = 'Ajouter le titre français'
+      if (!form.isConnected || form.elements.title.value !== original) return
+      if (result === original) return toast("La traduction n'a pas pu être trouvée. Vérifiez votre connexion.")
+      form.elements.title.value = result
+      showTranslate()
+      preview()
+    }
     $('#cover-file').onchange = async event => {
       try { coverUrl = await shrinkImage(event.target.files[0]); preview() } catch { toast("Cette image n'a pas pu être lue.") }
     }
@@ -332,6 +352,7 @@ function setupFinder(form, setCover) {
       const choice = ++run
       for (const key of ['title', 'series', 'volume', 'publisher', 'year']) form.elements[key].value = info[key]
       form.elements.series.oninput()
+      form.elements.title.oninput()
       form.elements.authors.value = info.authors.join(', ')
       if (rubriques.some(r => r.id === info.kind)) form.rubrique.value = info.kind
       // L'ISBN scanné est celui de l'exemplaire : on le garde.

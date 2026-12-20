@@ -81,6 +81,8 @@ input[type=search]::-webkit-search-cancel-button { -webkit-appearance: none; dis
 .primary, .secondary { min-height: 48px; padding: 0 20px; border-radius: 12px; font-weight: 600; }
 .primary { background: var(--accent); color: var(--on-accent); }
 .secondary { background: var(--fill); }
+.translate { justify-self: start; margin-top: -6px; min-height: 36px; color: var(--accent); font-size: 15px; font-weight: 600; }
+.translate:disabled { color: var(--muted); }
 .danger { color: var(--danger); }
 .stackv { display: grid; gap: 10px; margin-top: 20px; }
 :disabled { opacity: .45; }

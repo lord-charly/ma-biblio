@@ -1,4 +1,5 @@
 // Recherche d'un livre : Bibliothèque nationale de France, puis Sudoc, Inventaire et Open Library en secours.
+import { withFrench } from './translate.js'
 
 const check13 = body => String((10 - [...body].reduce((sum, d, i) => sum + d * (i % 2 ? 3 : 1), 0) % 10) % 10)
 const check10 = body => {
@@ -126,7 +127,7 @@ async function fromSudoc(isbn) {
 export async function searchBooks(text) {
   const words = text.replace(/["\\]/g, ' ').trim()
   const compare = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' }).compare
-  const found = (await searchBnF(`bib.anywhere all "${words}"`, 60, 25000)).filter(info => info.isbn)
+  const found = await Promise.all((await searchBnF(`bib.anywhere all "${words}"`, 60, 25000)).filter(info => info.isbn).map(inFrench))
   return found.sort((a, b) => (a.kind === 'livre') - (b.kind === 'livre')
     || compare(a.series || a.title, b.series || b.title) || compare(a.volume, b.volume))
 }
@@ -164,8 +165,32 @@ async function fromInventaire(isbn) {
   }
 }
 
+/** Titre et série en japonais : la traduction française d'abord, l'original entre parenthèses. */
+async function inFrench(info) {
+  if (!info) return info
+  const [title, series] = await Promise.all([withFrench(info.title), withFrench(info.series)])
+  return { ...info, title, series, volume: arabic(info.volume) }
+}
+
+/** Tome écrit en chiffres japonais (« 十二 ») : en chiffres ordinaires (« 12 »). */
+function arabic(volume) {
+  const text = String(volume ?? '').normalize('NFKC').trim()
+  if (!/^[〇零一二三四五六七八九十百]+$/.test(text)) return volume
+  const digit = c => '〇一二三四五六七八九'.indexOf(c === '零' ? '〇' : c)
+  let total = 0
+  let current = 0
+  for (const c of text) {
+    if (c === '百') { total += (current || 1) * 100; current = 0 }
+    else if (c === '十') { total += (current || 1) * 10; current = 0 }
+    else current = current * 10 + digit(c)
+  }
+  return String(total + current)
+}
+
 /** null = livre inconnu. Lève une erreur si un catalogue en panne empêche de conclure. */
-export async function findBook(isbn) {
+export const findBook = async isbn => inFrench(await findInCatalogues(isbn))
+
+async function findInCatalogues(isbn) {
   const settle = async work => (await Promise.allSettled([work]))[0]
   const bnfTask = settle(fromBnF(isbn))
   const sudocTask = settle(fromSudoc(isbn))
