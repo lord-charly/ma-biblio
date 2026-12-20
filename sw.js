@@ -1,8 +1,9 @@
 // Changer ce numéro (et VERSION dans app.js) à chaque modification pour que les téléphones se mettent à jour.
-const VERSION = 'app-v3'
+const VERSION = 'app-v4'
 const COVERS = 'couvertures'
-const FILES = ['./', 'style.css', 'app.js', 'lookup.js', 'store.js', 'scanner.js', 'manifest.webmanifest',
-  'icons/icon-180.png', 'icons/icon-192.png', 'vendor/zxing-reader.js', 'vendor/zxing_reader.wasm']
+const FILES = ['./', 'style.css', 'app.js', 'lookup.js', 'store.js', 'scanner.js', 'sync.js', 'cloud.js', 'manifest.webmanifest',
+  'icons/icon-180.png', 'icons/icon-192.png', 'vendor/zxing-reader.js', 'vendor/zxing_reader.wasm',
+  'vendor/firebase-app.js', 'vendor/firebase-auth.js', 'vendor/firebase-firestore-lite.js']
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(VERSION)

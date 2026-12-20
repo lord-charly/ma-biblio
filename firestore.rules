@@ -1,0 +1,17 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Chaque bibliothèque n'est accessible qu'au compte à qui elle appartient.
+    match /users/{uid}/items/{item} {
+      function owner() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+      allow read, delete: if owner();
+      allow create, update: if owner()
+        && request.resource.data.keys().hasOnly(['kind', 'id', 'data', 'updated'])
+        && request.resource.data.kind in ['books', 'rubriques']
+        && request.resource.data.updated == request.time;
+    }
+  }
+}

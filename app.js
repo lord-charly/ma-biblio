@@ -1,4 +1,5 @@
-import { loadAll, write } from './store.js'
+import { loadAll, write, getAccount, countPending, forgetAccount } from './store.js'
+import { link, sync } from './sync.js'
 import { normalizeISBN, findBook, findCover, searchBooks } from './lookup.js'
 import { Camera, readImage, prepare } from './scanner.js'
 
@@ -11,7 +12,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '3'
+const VERSION = '4'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -42,6 +43,7 @@ async function saveBook(book) {
 async function commit(changes) {
   try {
     await write(changes)
+    syncSoon()
   } catch (error) {
     toast("L'enregistrement a échoué. Vérifiez l'espace libre du téléphone.")
     throw error
@@ -147,8 +149,10 @@ const views = {
 
   backup() {
     const last = localStorage.getItem('sauvegarde')
-    return `<div class="top"><h1>Sauvegarde</h1></div>
-    <p>Vos livres sont enregistrés uniquement sur ce téléphone. Faites une sauvegarde de temps en temps, par exemple dans l'app Fichiers ou par e-mail, pour les retrouver si vous changez d'iPhone ou supprimez l'app.</p>
+    return `<div class="top"><h1>Compte</h1></div>
+    <div id="account">${accountBox()}</div>
+    <h2>Fichier de sauvegarde</h2>
+    <p>${user ? 'En plus du compte, vous pouvez garder une copie dans un fichier.' : "Sans compte, vos livres sont uniquement sur ce téléphone. Gardez une copie dans l'app Fichiers ou par e-mail."}</p>
     <div class="stackv"><button class="primary" data-act="export" ${books.length ? '' : 'disabled'}>Sauvegarder mes ${plural(books.length, 'livre')}</button>
     <label class="filebtn">Restaurer une sauvegarde<input type="file" id="import" accept=".json,application/json"></label>
     <p class="muted">Dernière sauvegarde : ${last ? longDate(last) : 'jamais'}</p>
@@ -560,20 +564,22 @@ async function exportBackup() {
   render()
 }
 
+/** Remet au bon format un livre venu d'un fichier ou du compte. */
+function cleanBook(b) {
+  const book = blankBook()
+  for (const key of Object.keys(book)) if (typeof book[key] === 'string') book[key] = typeof b[key] === 'string' ? b[key] : ''
+  if (!/^(https:|data:image\/)/.test(book.cover)) book.cover = ''
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(book.loanDate)) book.loanDate = book.borrower ? today() : ''
+  return { ...book, read: b.read === true, added: Number(b.added) || Date.now() }
+}
+const cleanRubrique = r => ({ id: String(r.id), name: String(r.name), color: r.color in COLORS ? r.color : 'teal', order: Number(r.order) || 0 })
+
 async function importBackup(file) {
   let data
   try { data = JSON.parse(await file.text()) } catch { /* message ci-dessous */ }
   if (data?.app !== 'ma-biblio' || !Array.isArray(data.books) || !Array.isArray(data.rubriques)) return toast("Ce fichier n'est pas une sauvegarde de Ma Biblio.")
-  const text = value => typeof value === 'string' ? value : ''
-  const newBooks = data.books.filter(b => b?.id && b.title).map(b => {
-    const book = blankBook()
-    for (const key of Object.keys(book)) if (typeof book[key] === 'string') book[key] = text(b[key])
-    if (!/^(https:|data:image\/)/.test(book.cover)) book.cover = ''
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(book.loanDate)) book.loanDate = book.borrower ? today() : ''
-    return { ...book, read: b.read === true, added: Number(b.added) || Date.now() }
-  })
-  const newRubriques = data.rubriques.filter(r => r?.id && r.name).map(r => ({
-    id: String(r.id), name: String(r.name), color: r.color in COLORS ? r.color : 'teal', order: Number(r.order) || 0 }))
+  const newBooks = data.books.filter(b => b?.id && b.title).map(cleanBook)
+  const newRubriques = data.rubriques.filter(r => r?.id && r.name).map(cleanRubrique)
   if (!await ask(`Restaurer ${plural(newBooks.length, 'livre')} ?`, 'Ils seront ajoutés à votre bibliothèque. Un livre déjà présent reprendra sa version sauvegardée.', 'Restaurer', false)) return
   await commit({ books: newBooks, rubriques: newRubriques })
   await load()
@@ -581,6 +587,192 @@ async function importBackup(file) {
   toast(plural(newBooks.length, 'livre') + (newBooks.length > 1 ? ' restaurés' : ' restauré'))
   for (const book of newBooks) if (book.cover) await keepCover(book.cover)
 }
+
+// ---------- Compte en ligne ----------
+
+let cloud
+let user = null
+let status = ''
+let linking = false
+
+function accountBox() {
+  if (!user) return `<p>Créez un compte pour enregistrer votre bibliothèque en ligne et la retrouver sur un autre appareil.</p>
+    <div class="stackv"><button class="primary" data-act="signup">Créer un compte</button><button class="secondary" data-act="signin">J'ai déjà un compte</button></div>
+    ${status ? `<p class="notice" style="margin-top:14px">${esc(status)}</p>` : ''}`
+  return `<div class="box"><div class="line"><span class="muted">Compte</span><span>${esc(user.email)}</span></div>
+    <div class="line"><span class="muted">En ligne</span><span role="status">${esc(status)}</span></div>
+    <button class="line" data-act="sync">Synchroniser maintenant</button>
+    <button class="line" data-act="signout">Se déconnecter</button>
+    <button class="line danger" data-act="delete-account">Supprimer mon compte</button></div>`
+}
+function setStatus(text) {
+  status = text
+  if ($('#account')) $('#account').innerHTML = accountBox()
+}
+
+const AUTH_ERRORS = {
+  'auth/email-already-in-use': 'Un compte existe déjà avec cet e-mail. Connectez-vous.',
+  'auth/invalid-credential': 'E-mail ou mot de passe incorrect.',
+  'auth/wrong-password': 'Mot de passe incorrect.',
+  'auth/user-not-found': 'E-mail ou mot de passe incorrect.',
+  'auth/invalid-email': "Cet e-mail n'est pas valide.",
+  'auth/weak-password': 'Choisissez un mot de passe plus long ou plus varié.',
+  'auth/password-does-not-meet-requirements': 'Choisissez un mot de passe plus long ou plus varié.',
+  'auth/too-many-requests': 'Trop d\'essais. Attendez quelques minutes, ou touchez « Mot de passe oublié ».',
+  'auth/network-request-failed': 'Pas de connexion Internet. Réessayez une fois connecté.',
+  'auth/user-disabled': 'Ce compte est désactivé.',
+  'auth/admin-restricted-operation': 'La création de compte est fermée.',
+  'auth/operation-not-allowed': 'La création de compte est fermée.',
+}
+const authError = error => { console.warn(error); return AUTH_ERRORS[error.code] ?? "Le service de compte n'a pas répondu. Réessayez dans un instant." }
+
+let cloudReady
+/** Charge Firebase seulement si on s'en sert. */
+function startCloud() {
+  return cloudReady ??= import('./cloud.js').then(module => {
+    cloud = module
+    return new Promise(resolve => cloud.watchUser(found => {
+      const changed = found?.uid !== user?.uid
+      user = found
+      if (found) localStorage.setItem('compte', '1')
+      if (changed) { setStatus(''); if (tab === 'backup') render() }
+      if (changed && found) runSync()
+      resolve()
+    }))
+  }).catch(error => { cloudReady = undefined; throw error })
+}
+
+/** Nettoie ce qui vient du compte et ignore ce qui est illisible. */
+const cleanChanges = changes => changes.filter(c => c.id && (c.kind === 'books' || c.kind === 'rubriques') && (!c.data || c.data.title || c.data.name))
+  .map(c => ({ ...c, data: c.data && { ...(c.kind === 'books' ? cleanBook : cleanRubrique)(c.data), id: c.id } }))
+
+let syncing
+let again = false
+let syncTimer
+const syncSoon = () => { if (user) { clearTimeout(syncTimer); syncTimer = setTimeout(runSync, 1200) } }
+
+function runSync() {
+  if (!user || linking) return
+  if (syncing) { again = true; return syncing }
+  return syncing = syncNow().finally(() => {
+    syncing = undefined
+    if (again) { again = false; return runSync() }
+  })
+}
+
+async function syncNow() {
+  const { uid } = user
+  setStatus('Synchronisation…')
+  try {
+    const account = await getAccount()
+    if (account?.uid !== uid && !await linkAccount(account)) return
+    await showChanges(await sync(cloud, uid, cleanChanges))
+    const left = await countPending()
+    if (user?.uid === uid) setStatus(left ? `${plural(left, 'changement')} à envoyer` : 'À jour')
+    if (left) again = true
+  } catch (error) {
+    console.warn(error)
+    if (user?.uid !== uid) return
+    const left = await countPending().catch(() => 0)
+    const reason = !navigator.onLine ? 'Hors ligne'
+      : /permission-denied|unauthenticated|token-expired/.test(error.code) ? 'Reconnectez-vous à votre compte'
+        : error.code === 'resource-exhausted' ? 'Limite gratuite du jour atteinte' : "Le service n'a pas répondu"
+    setStatus(left ? `${reason} · ${plural(left, 'changement')} à envoyer` : reason)
+  }
+}
+
+async function linkAccount(previous) {
+  let replace = false
+  if (previous) {
+    // Ces livres appartiennent à un autre compte : ne jamais les mélanger sans demander.
+    linking = true
+    try {
+      const left = await countPending()
+      replace = Boolean(await ask('Changer de compte ?', `Ce téléphone contient la bibliothèque de ${previous.email}. Elle sera remplacée par celle de ${user.email}.${
+        left ? ` ${plural(left, 'changement')} pas encore envoyé${left > 1 ? 's' : ''} ${left > 1 ? 'seront perdus' : 'sera perdu'}.` : ''}`, 'Remplacer'))
+    } finally { linking = false }
+    if (!replace) { localStorage.removeItem('compte'); await cloud.signOut(); return false }
+  }
+  await showChanges(await link(cloud, user, cleanChanges, replace), replace)
+  return true
+}
+
+async function showChanges(applied, force) {
+  if (!applied.length && !force) return
+  await load()
+  // Ne pas fermer le clavier pendant une recherche.
+  if (document.activeElement?.id === 'search') $('#results').innerHTML = results()
+  else render()
+  for (const { kind, data } of applied) if (kind === 'books' && data?.cover) keepCover(data.cover)
+}
+
+async function accountForm(isNew) {
+  let loaded = startCloud().catch(error => error)
+  const done = await openSheet($('#sheet'), `<form>${bar(isNew ? 'Créer un compte' : 'Se connecter', isNew ? 'Créer' : 'Continuer')}
+    <div class="fields"><label>E-mail<input type="email" name="email" required autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+    <label>Mot de passe${isNew ? ' (8 caractères au moins)' : ''}<input type="password" name="password" required ${isNew ? 'minlength="8"' : ''} autocomplete="${isNew ? 'new-password' : 'current-password'}"></label>
+    <p id="form-error" class="danger" role="alert"></p>
+    ${isNew ? "<p class=\"muted\">Votre e-mail, vos livres et les prénoms des emprunteurs seront enregistrés en ligne chez Google (Firebase), accessibles à votre seul compte dans l'app.</p>"
+      : '<button type="button" class="filebtn" id="forgot">Mot de passe oublié ?</button>'}</div></form>`,
+  close => {
+    const form = $('#sheet form')
+    const say = text => { if (form.isConnected) $('#form-error').textContent = text }
+    const attempt = async action => {
+      const buttons = form.querySelectorAll('button:not([data-close])')
+      buttons.forEach(button => { button.disabled = true })
+      say('')
+      try {
+        if (await loaded instanceof Error) { loaded = startCloud().catch(error => error); if (await loaded instanceof Error) throw await loaded }
+        await action()
+      } catch (error) { say(authError(error)) } finally { buttons.forEach(button => { button.disabled = false }) }
+    }
+    form.onsubmit = event => {
+      event.preventDefault()
+      const email = form.email.value.trim()
+      if (isNew && form.password.value.length < 8) return say(AUTH_ERRORS['auth/weak-password'])
+      attempt(async () => { await (isNew ? cloud.signUp : cloud.signIn)(email, form.password.value); close(true) })
+    }
+    if (!isNew) $('#forgot').onclick = () => {
+      const email = form.email.value.trim()
+      if (!email) return say("Écrivez d'abord votre e-mail.")
+      attempt(async () => { await cloud.resetPassword(email); toast('Si ce compte existe, un e-mail vient d\'être envoyé.') })
+    }
+  })
+  if (done) toast(isNew ? 'Compte créé' : 'Connecté')
+}
+
+async function leaveAccount() {
+  const left = await countPending()
+  if (!await ask('Se déconnecter ?', `Vos livres restent sur ce téléphone, mais ne seront plus synchronisés.${left ? ` ${plural(left, 'changement')} ${left > 1 ? 'partiront' : 'partira'} à la prochaine connexion.` : ''}`, 'Se déconnecter', false)) return
+  localStorage.removeItem('compte')
+  await cloud.signOut()
+}
+
+async function removeAccount() {
+  const done = await openSheet($('#sheet'), `<form>${bar('Supprimer mon compte', 'Supprimer')}<div class="fields">
+    <p>Votre compte et votre bibliothèque en ligne seront effacés définitivement. Les livres restent sur ce téléphone.</p>
+    <input type="email" autocomplete="username" value="${esc(user.email)}" hidden>
+    <label>Mot de passe<input type="password" name="password" required autocomplete="current-password"></label><p id="form-error" class="danger" role="alert"></p></div></form>`,
+  close => {
+    const form = $('#sheet form')
+    form.onsubmit = async event => {
+      event.preventDefault()
+      const button = $('.bar button:last-child', form)
+      button.disabled = linking = true
+      try {
+        await syncing
+        await cloud.deleteAccount(form.password.value)
+        await forgetAccount()
+        localStorage.removeItem('compte')
+        close(true)
+      } catch (error) { if (form.isConnected) $('#form-error').textContent = authError(error) } finally { button.disabled = linking = false }
+    }
+  })
+  if (done) toast('Compte supprimé')
+}
+
+addEventListener('online', () => runSync())
+document.addEventListener('visibilitychange', () => { if (!document.hidden) runSync() })
 
 // ---------- Actions ----------
 
@@ -597,6 +789,11 @@ const actions = {
   'new-rubrique': () => editRubrique(),
   'edit-rubrique': id => editRubrique(rubriques.find(r => r.id === id)),
   export: exportBackup,
+  signup: () => accountForm(true),
+  signin: () => accountForm(false),
+  signout: leaveAccount,
+  'delete-account': removeAccount,
+  sync: () => runSync(),
 }
 document.addEventListener('click', event => {
   const button = event.target.closest('[data-act], [data-tab]')
@@ -625,6 +822,7 @@ try {
   $('#view').innerHTML = '<div class="empty"><b>Impossible d\'ouvrir la bibliothèque</b><p>Le stockage est bloqué. Quittez la navigation privée, puis rouvrez l\'app.</p></div>'
 }
 navigator.storage?.persist?.()
+if (localStorage.getItem('compte')) startCloud().catch(error => { console.warn(error); setStatus("Le compte n'a pas pu être ouvert. Rouvrez l'app avec Internet.") })
 // Le lecteur est chargé d'avance pour que le premier scan soit immédiat.
 setTimeout(() => prepare().catch(console.warn), 800)
 if (navigator.serviceWorker?.controller) {
