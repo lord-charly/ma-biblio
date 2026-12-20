@@ -12,7 +12,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '4'
+const VERSION = '5'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -29,6 +29,34 @@ let sort = localStorage.getItem('tri') in SORTS ? localStorage.getItem('tri') : 
 const rubriqueOf = book => rubriques.find(r => r.id === book.rubrique)
 const colorOf = book => rubriqueOf(book)?.color ?? 'gray'
 const authorsOf = book => book.authors.split(',').map(a => a.trim()).filter(Boolean)
+const sameSeries = (series, exceptId) => {
+  const key = fold(series ?? '').trim()
+  return key ? books.filter(b => b.id !== exceptId && fold(b.series).trim() === key) : []
+}
+/** « 1 à 3, 9, 10 » : les tomes possédés, en regroupant ceux qui se suivent. */
+function volumeList(list) {
+  const numbers = [...new Set(list.map(b => b.volume.trim()).filter(Boolean))].sort(compare)
+  const parts = []
+  for (const v of numbers) {
+    const last = parts.at(-1)
+    if (last && /^\d+$/.test(v) && /^\d+$/.test(last.end) && +v === +last.end + 1) last.end = v
+    else parts.push({ start: v, end: v })
+  }
+  return parts.map(p => p.start === p.end ? p.start : +p.end === +p.start + 1 ? `${p.start}, ${p.end}` : `${p.start} à ${p.end}`).join(', ')
+}
+/** « tomes 8, 10 et 1 sans numéro » */
+function volumesText(list) {
+  const numbers = volumeList(list)
+  const unnumbered = list.filter(b => !b.volume.trim()).length
+  const parts = [numbers && `${numbers.includes(',') || numbers.includes(' à ') ? 'tomes' : 'tome'} ${numbers}`, unnumbered && `${unnumbered} sans numéro`].filter(Boolean)
+  return parts.join(' et ')
+}
+/** Phrase sur les tomes déjà possédés d'une série. */
+function seriesInfo(series, exceptId) {
+  const own = sameSeries(series, exceptId)
+  if (!own.length) return ''
+  return `Vous avez déjà ${plural(own.length, 'tome')} de ${own[0].series} : ${volumesText(own)}.`
+}
 const seriesLine = book => [book.series, book.volume && `tome ${book.volume}`].filter(Boolean).join(' · ')
 
 async function saveBook(book) {
@@ -231,6 +259,7 @@ function bookForm(book, { isNew, message, coverTask } = {}) {
   const input = (name, label, extra = '') => `<label>${label}<input name="${name}" value="${esc(book[name])}" autocomplete="off" ${extra}></label>`
   return openSheet($('#sheet'), `<form>${bar(isNew ? 'Nouveau livre' : 'Modifier', isNew ? 'Ajouter' : 'Enregistrer')}
     ${message ? `<p class="notice">${esc(message)}</p>` : ''}
+    <p class="notice" id="series-info" hidden></p>
     ${isNew ? `<div class="finder"><input type="search" id="find-text" placeholder="Titre, série ou auteur" aria-label="Chercher un livre par titre, série ou auteur" autocomplete="off" enterkeyhint="search"><button type="button" class="secondary" id="find-go">Chercher</button></div><div id="found" role="status"></div>` : ''}
     <div class="fields"><div class="cover-edit"><span id="cover-preview" style="--w:76px"></span><label class="filebtn"><span></span><input type="file" accept="image/*" id="cover-file"></label></div>
     ${input('title', 'Titre', 'required')}
@@ -250,6 +279,13 @@ function bookForm(book, { isNew, message, coverTask } = {}) {
     }
     preview()
     form.rubrique.onchange = form.elements.title.onchange = preview
+    const showSeries = () => {
+      const text = seriesInfo(form.elements.series.value, book.id)
+      $('#series-info').textContent = text
+      $('#series-info').hidden = !text
+    }
+    showSeries()
+    form.elements.series.oninput = showSeries
     $('#cover-file').onchange = async event => {
       try { coverUrl = await shrinkImage(event.target.files[0]); preview() } catch { toast("Cette image n'a pas pu être lue.") }
     }
@@ -294,6 +330,7 @@ function setupFinder(form, setCover) {
       if (!info) return
       const choice = ++run
       for (const key of ['title', 'series', 'volume', 'publisher', 'year']) form.elements[key].value = info[key]
+      form.elements.series.oninput()
       form.elements.authors.value = info.authors.join(', ')
       if (rubriques.some(r => r.id === info.kind)) form.rubrique.value = info.kind
       // L'ISBN scanné est celui de l'exemplaire : on le garde.
@@ -325,6 +362,10 @@ async function editBook(book, options = {}) {
   const result = await bookForm(book, options)
   if (!result) return false
   await saveBook(result)
+  if (options.isNew && result.series) {
+    const count = sameSeries(result.series).length
+    if (count > 1) toast(`Vous avez maintenant ${count} tomes de ${result.series}`)
+  }
   if (result.cover !== book.cover) dropCover(book.cover)
   if (result.cover && (options.isNew || result.cover !== book.cover)) keepCover(result.cover)
   return true
@@ -336,7 +377,8 @@ async function showBook(id) {
     if (!book) return
     const line = (label, value) => value ? `<div class="line"><span class="muted">${label}</span><span>${esc(value)}</span></div>` : ''
     const action = await openSheet($('#sheet'), `<div class="bar"><button data-close>Fermer</button><button data-do="edit">Modifier</button></div>
-      <div class="hero">${cover(book)}<b>${esc(book.title)}</b>${seriesLine(book) ? `<span>${esc(seriesLine(book))}</span>` : ''}<span class="muted">${esc(book.authors)}</span></div>
+      <div class="hero">${cover(book)}<b>${esc(book.title)}</b>${seriesLine(book) ? `<span>${esc(seriesLine(book))}</span>` : ''}<span class="muted">${esc(book.authors)}</span>
+        ${sameSeries(book.series).length > 1 ? `<button class="filebtn" data-do="series">${esc(plural(sameSeries(book.series).length, 'tome'))} de cette série : ${esc(volumesText(sameSeries(book.series)))}</button>` : ''}</div>
       <div class="box"><label class="toggle">J'ai lu ce livre<input type="checkbox" ${book.read ? 'checked' : ''}></label>
       ${book.borrower ? `<div class="line"><span class="lent">Prêté à ${esc(book.borrower)}</span><span class="muted">depuis le ${longDate(book.loanDate)}</span></div><button class="line" data-do="return">Marquer comme rendu</button>`
         : '<button class="line" data-do="lend">Prêter ce livre</button>'}</div>
@@ -349,6 +391,15 @@ async function showBook(id) {
     })
     const current = books.find(b => b.id === id)
     if (action === 'edit') await editBook(current)
+    else if (action === 'series') {
+      search = current.series
+      filters = noFilters()
+      sort = 'series'
+      tab = 'library'
+      render()
+      scrollTo(0, 0)
+      return
+    }
     else if (action === 'lend') await lend(current)
     else if (action === 'return') await giveBack(current)
     else if (action === 'delete') {
