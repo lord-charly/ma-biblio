@@ -1,8 +1,10 @@
 // Lecture du code-barres avec l'appareil photo. Safari n'a pas de lecteur intégré : on utilise zxing-wasm.
-const OPTIONS = { formats: ['EAN13'], tryHarder: true, maxNumberOfSymbols: 1 }
+const THOROUGH = { formats: ['EAN13'], tryHarder: true, maxNumberOfSymbols: 1 }
+// Passe rapide, sur chaque image ; la passe complète ne sert qu'une fois sur trois.
+const FAST = { ...THOROUGH, tryHarder: false, tryRotate: false, tryInvert: false, tryDownscale: false }
 
 let ready
-function prepare() {
+export function prepare() {
   return ready ??= ZXingWASM.prepareZXingModule({
     overrides: { locateFile: path => path.endsWith('.wasm') ? new URL('vendor/zxing_reader.wasm', document.baseURI).href : path },
     fireImmediately: true,
@@ -11,12 +13,14 @@ function prepare() {
 
 export async function readImage(file) {
   await prepare()
-  return (await ZXingWASM.readBarcodes(file, OPTIONS))[0]?.text ?? null
+  return (await ZXingWASM.readBarcodes(file, THOROUGH))[0]?.text ?? null
 }
 
 export class Camera {
-  constructor(video, onCode) {
+  constructor(video, frame, onCode) {
     this.video = video
+    this.frame = frame
+    this.paused = false
     this.onCode = onCode
     this.canvas = document.createElement('canvas')
     this.run = 0
@@ -24,6 +28,8 @@ export class Camera {
 
   async start() {
     const run = ++this.run
+    const reader = prepare()
+    reader.catch(() => {})
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Pas de caméra', 'NotFoundError')
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -35,10 +41,10 @@ export class Camera {
     this.track = stream.getVideoTracks()[0]
     this.capabilities = this.track.getCapabilities?.() ?? {}
     // Les iPhone récents ne font pas la mise au point de très près : zoomer permet de rester à 15-20 cm.
-    if (this.capabilities.zoom?.max >= 2) await this.set({ zoom: 2 })
+    if (this.capabilities.zoom?.max >= 2) this.set({ zoom: 2 })
     this.video.srcObject = stream
     await this.video.play()
-    await prepare()
+    await reader
     this.loop(run)
   }
 
@@ -48,24 +54,37 @@ export class Camera {
     try { await this.track.applyConstraints({ advanced: [constraint] }); return true } catch { return false }
   }
 
+  /** Zone de l'image vidéo située sous le cadre affiché, avec une marge. */
+  scanArea(margin) {
+    const { videoWidth: w, videoHeight: h } = this.video
+    const view = this.video.getBoundingClientRect()
+    const frame = this.frame.getBoundingClientRect()
+    const zoom = Math.max(view.width / w, view.height / h)
+    const width = Math.min(w, frame.width * margin / zoom)
+    const height = Math.min(h, frame.height * margin / zoom)
+    const x = w / 2 + (frame.left + frame.width / 2 - view.left - view.width / 2) / zoom - width / 2
+    const y = h / 2 + (frame.top + frame.height / 2 - view.top - view.height / 2) / zoom - height / 2
+    return [Math.max(0, Math.min(x, w - width)), Math.max(0, Math.min(y, h - height)), width, height]
+  }
+
   async loop(run) {
     const context = this.canvas.getContext('2d', { willReadFrequently: true })
+    let count = 0
     while (run === this.run) {
-      const { videoWidth: w, videoHeight: h } = this.video
-      if (w && h) {
-        // Seul le centre de l'image est analysé, autour du cadre affiché.
-        const sw = w * 0.9, sh = h * 0.6
-        const scale = Math.min(1, 1280 / Math.max(sw, sh))
-        this.canvas.width = sw * scale
-        this.canvas.height = sh * scale
-        context.drawImage(this.video, (w - sw) / 2, (h - sh) / 2, sw, sh, 0, 0, this.canvas.width, this.canvas.height)
+      if (!this.paused && this.video.videoWidth) {
+        const thorough = ++count % 3 === 0
+        const area = this.scanArea(thorough ? 1.6 : 1.15)
+        const scale = Math.min(1, 1100 / area[2])
+        this.canvas.width = area[2] * scale
+        this.canvas.height = area[3] * scale
+        context.drawImage(this.video, ...area, 0, 0, this.canvas.width, this.canvas.height)
         try {
           const image = context.getImageData(0, 0, this.canvas.width, this.canvas.height)
-          const [result] = await ZXingWASM.readBarcodes(image, OPTIONS)
-          if (result?.text && run === this.run) this.onCode(result.text)
+          const [result] = await ZXingWASM.readBarcodes(image, thorough ? THOROUGH : FAST)
+          if (result?.text && run === this.run && !this.paused) this.onCode(result.text)
         } catch (error) { console.error(error) }
       }
-      await new Promise(resolve => setTimeout(resolve, 120))
+      await new Promise(resolve => setTimeout(resolve, this.paused ? 150 : 15))
     }
   }
 

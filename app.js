@@ -1,6 +1,6 @@
 import { loadAll, write } from './store.js'
 import { normalizeISBN, findBook, findCover, searchBooks } from './lookup.js'
-import { Camera, readImage } from './scanner.js'
+import { Camera, readImage, prepare } from './scanner.js'
 
 const $ = (selector, root = document) => root.querySelector(selector)
 const esc = text => String(text ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
@@ -11,6 +11,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
+const VERSION = '3'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -49,8 +50,8 @@ async function commit(changes) {
 
 const coverCache = async action => { try { await action(await caches.open('couvertures')) } catch { /* hors ligne : sans gravité */ } }
 const keepCover = url => url.startsWith('https:') && coverCache(async cache => {
-  // La BnF ne permet pas de vérifier la réponse ; Open Library si.
-  const opaque = url.startsWith('https://catalogue.bnf.fr/')
+  // Seul Open Library permet de vérifier la réponse.
+  const opaque = !url.startsWith('https://covers.openlibrary.org/')
   const response = await fetch(url, { mode: opaque ? 'no-cors' : 'cors' })
   if (opaque || response.ok) await cache.put(url, response)
 })
@@ -150,7 +151,8 @@ const views = {
     <p>Vos livres sont enregistrés uniquement sur ce téléphone. Faites une sauvegarde de temps en temps, par exemple dans l'app Fichiers ou par e-mail, pour les retrouver si vous changez d'iPhone ou supprimez l'app.</p>
     <div class="stackv"><button class="primary" data-act="export" ${books.length ? '' : 'disabled'}>Sauvegarder mes ${plural(books.length, 'livre')}</button>
     <label class="filebtn">Restaurer une sauvegarde<input type="file" id="import" accept=".json,application/json"></label>
-    <p class="muted">Dernière sauvegarde : ${last ? longDate(last) : 'jamais'}</p></div>`
+    <p class="muted">Dernière sauvegarde : ${last ? longDate(last) : 'jamais'}</p>
+    <p class="muted">Version ${VERSION} de l'app</p></div>`
   },
 }
 
@@ -220,7 +222,7 @@ const option = (value, label, current) => `<option value="${esc(value)}" ${value
 const blankBook = () => ({ id: newId(), title: '', authors: '', series: '', volume: '', publisher: '', year: '', isbn: '', notes: '',
   cover: '', read: false, rubrique: '', borrower: '', loanDate: '', added: Date.now() })
 
-function bookForm(book, { isNew, message } = {}) {
+function bookForm(book, { isNew, message, coverTask } = {}) {
   let coverUrl = book.cover
   const input = (name, label, extra = '') => `<label>${label}<input name="${name}" value="${esc(book[name])}" autocomplete="off" ${extra}></label>`
   return openSheet($('#sheet'), `<form>${bar(isNew ? 'Nouveau livre' : 'Modifier', isNew ? 'Ajouter' : 'Enregistrer')}
@@ -247,7 +249,10 @@ function bookForm(book, { isNew, message } = {}) {
     $('#cover-file').onchange = async event => {
       try { coverUrl = await shrinkImage(event.target.files[0]); preview() } catch { toast("Cette image n'a pas pu être lue.") }
     }
-    if (isNew) setupFinder(form, url => { coverUrl = url; preview() })
+    // La couverture arrive après la fiche, sans remplacer une image choisie entre-temps.
+    let coverChosen = false
+    coverTask?.then(url => { if (url && !coverChosen && !coverUrl && form.isConnected) { coverUrl = url; preview() } })
+    if (isNew) setupFinder(form, url => { coverChosen = true; coverUrl = url; preview() })
     form.onsubmit = event => {
       event.preventDefault()
       const result = { ...book, cover: coverUrl, read: form.read.checked }
@@ -432,7 +437,7 @@ let added = 0
 let last = { code: '', time: 0 }
 const hint = text => { $('#scan-hint').textContent = text }
 
-const camera = new Camera($('video', scanner), code => {
+const camera = new Camera($('video', scanner), $('.frame', scanner), code => {
   if (busy) return
   // Le livre qu'on vient de traiter est souvent encore devant l'objectif.
   if (code === last.code && Date.now() - last.time < 4000) return
@@ -457,7 +462,7 @@ async function startCamera() {
 
 function openScanner() {
   added = 0
-  busy = false
+  busy = camera.paused = false
   $('#scan-count').textContent = ''
   hint(HINT)
   scanner.showModal()
@@ -466,20 +471,21 @@ function openScanner() {
 
 async function handleISBN(isbn) {
   if (busy) return
-  busy = true
+  busy = camera.paused = true
   try {
     const existing = books.find(b => b.isbn === isbn)
     if (existing && !await ask('Déjà dans votre bibliothèque', existing.title, 'Ajouter quand même', false)) return hint(HINT)
     hint('Recherche du livre…')
     const book = { ...blankBook(), isbn }
     let message
+    let coverTask
     try {
       const info = await findBook(isbn)
       if (info) {
         for (const key of ['title', 'series', 'volume', 'publisher', 'year']) book[key] = info[key]
         book.authors = info.authors.join(', ')
         book.rubrique = rubriques.some(r => r.id === info.kind) ? info.kind : ''
-        book.cover = await findCover(isbn, info.ark)
+        coverTask = findCover(isbn, info.ark)
       } else message = `Les catalogues ne connaissent pas le numéro ${isbn}. Cherchez le livre par son titre, ou complétez la fiche à la main.`
     } catch (error) {
       console.warn(error)
@@ -487,13 +493,20 @@ async function handleISBN(isbn) {
     }
     // L'utilisateur a fermé le scanner pendant la recherche.
     if (!scanner.open) return
-    if (await editBook(book, { isNew: true, message })) {
+    if (await editBook(book, { isNew: true, message, coverTask })) {
+      // Fiche validée avant l'arrivée de la couverture : on l'ajoute ensuite.
+      coverTask?.then(url => {
+        const saved = books.find(b => b.id === book.id)
+        if (!url || !saved || saved.cover || saved.title !== book.title) return
+        keepCover(url)
+        return saveBook({ ...saved, cover: url })
+      })
       added++
       $('#scan-count').textContent = plural(added, 'livre') + (added > 1 ? ' ajoutés' : ' ajouté')
     }
     hint(HINT)
   } finally {
-    busy = false
+    busy = camera.paused = false
     last.time = Date.now()
     scanner.classList.remove('hit')
   }
@@ -612,8 +625,13 @@ try {
   $('#view').innerHTML = '<div class="empty"><b>Impossible d\'ouvrir la bibliothèque</b><p>Le stockage est bloqué. Quittez la navigation privée, puis rouvrez l\'app.</p></div>'
 }
 navigator.storage?.persist?.()
+// Le lecteur est chargé d'avance pour que le premier scan soit immédiat.
+setTimeout(() => prepare().catch(console.warn), 800)
 if (navigator.serviceWorker?.controller) {
   // Une mise à jour vient de s'installer : on recharge, sauf si une fiche est ouverte.
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!$('dialog[open]')) location.reload() }, { once: true })
 }
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.warn)
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(registration => {
+  // iOS garde l'app en mémoire : on cherche aussi une mise à jour à chaque retour dans l'app.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) registration.update().catch(() => {}) })
+}).catch(console.warn)
