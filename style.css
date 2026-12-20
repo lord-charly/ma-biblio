@@ -62,8 +62,6 @@ input[type=search]::-webkit-search-cancel-button { -webkit-appearance: none; dis
 .swipe .open { align-items: center; border-bottom: 1px solid var(--line); }
 .swipe .open .text { flex: 1; align-self: start; }
 .row.swipe { border-bottom: 0; }
-.seen { flex: none; width: 24px; height: 24px; margin-right: 4px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); }
-.seen svg { width: 18px; height: 18px; stroke-width: 2.6; }
 .text { min-width: 0; display: grid; gap: 2px; align-content: start; }
 .text b { font-size: 17px; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .text span { font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

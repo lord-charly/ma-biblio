@@ -13,7 +13,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '10'
+const VERSION = '11'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -111,7 +111,7 @@ const row = book => `<div class="row swipe" data-id="${esc(book.id)}">
     ${seriesLine(book) ? `<span>${esc(seriesLine(book))}</span>` : ''}
     ${book.authors ? `<span class="muted">${esc(book.authors)}</span>` : ''}
     ${book.borrower ? `<span class="lent">Prêté à ${esc(book.borrower)}</span>` : ''}
-  </span>${book.read ? `<i class="seen" role="img" aria-label="Lu">${icon('check')}</i>` : ''}</button></div>
+  </span></button></div>
 </div>`
 
 function visibleBooks() {
@@ -853,6 +853,7 @@ async function accountForm(isNew) {
   let loaded = startCloud().catch(error => error)
   const done = await openSheet($('#sheet'), `<form>${bar(isNew ? 'Créer un compte' : 'Se connecter', isNew ? 'Créer' : 'Continuer')}
     <div class="fields"><label>E-mail<input type="email" name="email" required autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+    ${isNew ? '<label>Confirmer l\'e-mail<input type="email" name="email2" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>' : ''}
     <label>Mot de passe${isNew ? ' (8 caractères au moins)' : ''}<input type="password" name="password" required ${isNew ? 'minlength="8"' : ''} autocomplete="${isNew ? 'new-password' : 'current-password'}"></label>
     <p id="form-error" class="danger" role="alert"></p>
     ${isNew ? "<p class=\"muted\">Votre e-mail, vos livres et les prénoms des emprunteurs seront enregistrés en ligne chez Google (Firebase), accessibles à votre seul compte dans l'app.</p>"
@@ -872,6 +873,8 @@ async function accountForm(isNew) {
     form.onsubmit = event => {
       event.preventDefault()
       const email = form.email.value.trim()
+      // Une faute de frappe dans l'e-mail crée un compte qu'on ne retrouve plus.
+      if (isNew && email.toLowerCase() !== form.email2.value.trim().toLowerCase()) return say("Les deux e-mails ne sont pas identiques. Vérifiez-les.")
       if (isNew && form.password.value.length < 8) return say(AUTH_ERRORS['auth/weak-password'])
       attempt(async () => { await (isNew ? cloud.signUp : cloud.signIn)(email, form.password.value); close(true) })
     }
