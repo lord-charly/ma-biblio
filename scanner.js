@@ -30,6 +30,15 @@ export class Camera {
     const run = ++this.run
     const reader = prepare()
     reader.catch(() => {})
+    clearTimeout(this.releaseTimer)
+    // La caméra encore ouverte depuis le dernier scan évite à iOS de redemander l'autorisation.
+    if (this.track?.readyState === 'live') {
+      this.track.enabled = true
+      this.video.srcObject = this.stream
+      await this.play(run)
+      await reader
+      return this.loop(run)
+    }
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Pas de caméra', 'NotFoundError')
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -43,9 +52,14 @@ export class Camera {
     // Les iPhone récents ne font pas la mise au point de très près : zoomer permet de rester à 15-20 cm.
     if (this.capabilities.zoom?.max >= 2) this.set({ zoom: 2 })
     this.video.srcObject = stream
-    await this.video.play()
+    await this.play(run)
     await reader
     this.loop(run)
+  }
+
+  /** Une fermeture pendant le démarrage interrompt la vidéo : ce n'est pas une panne. */
+  play(run) {
+    return this.video.play().catch(error => { if (run === this.run) throw error })
   }
 
   get hasTorch() { return Boolean(this.capabilities?.torch) }
@@ -88,10 +102,23 @@ export class Camera {
     }
   }
 
+  /** Ferme le scanner en gardant la caméra en veille quelques minutes, pour le scan suivant. */
   stop() {
     this.run++
+    this.video.srcObject = null
+    if (!this.track) return
+    if (this.hasTorch) this.set({ torch: false })
+    this.track.enabled = false
+    clearTimeout(this.releaseTimer)
+    this.releaseTimer = setTimeout(() => this.release(), 10 * 60_000)
+  }
+
+  /** Libère vraiment la caméra (app en arrière-plan, ou plus de scan depuis un moment). */
+  release() {
+    this.run++
+    clearTimeout(this.releaseTimer)
     this.stream?.getTracks().forEach(track => track.stop())
-    this.stream = null
+    this.stream = this.track = null
     this.video.srcObject = null
   }
 }

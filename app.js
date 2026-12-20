@@ -12,7 +12,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '5'
+const VERSION = '6'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -567,7 +567,8 @@ async function handleISBN(isbn) {
   }
 }
 
-scanner.addEventListener('close', () => camera.stop())
+// L'événement arrive en retard : on l'ignore si le scanner a déjà été rouvert.
+scanner.addEventListener('close', () => { if (!scanner.open) { camera.stop(); torch = false } })
 $('[data-scan=close]').onclick = () => scanner.close()
 let torch = false
 $('[data-scan=torch]').onclick = async () => { if (await camera.set({ torch: !torch })) torch = !torch }
@@ -591,9 +592,8 @@ $('.photo input').onchange = async event => {
 }
 // iOS coupe la caméra quand l'app passe en arrière-plan.
 document.addEventListener('visibilitychange', () => {
-  if (!scanner.open) return
-  if (document.hidden) camera.stop()
-  else startCamera()
+  if (document.hidden) camera.release()
+  else if (scanner.open) startCamera()
 })
 
 // ---------- Sauvegarde ----------
