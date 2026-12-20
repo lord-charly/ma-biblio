@@ -1,0 +1,573 @@
+import { loadAll, write } from './store.js'
+import { normalizeISBN, findBook, findCover } from './lookup.js'
+import { Camera, readImage } from './scanner.js'
+
+const $ = (selector, root = document) => root.querySelector(selector)
+const esc = text => String(text ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
+const compare = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' }).compare
+const fold = text => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
+const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`
+const today = () => new Date().toLocaleDateString('sv')
+const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
+const newId = () => crypto.randomUUID()
+
+const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
+const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
+
+let books = []
+let rubriques = []
+let tab = 'library'
+const noFilters = () => ({ rubrique: '', read: '', loan: '', author: '' })
+let filters = noFilters()
+let search = ''
+let sort = localStorage.getItem('tri') in SORTS ? localStorage.getItem('tri') : 'recent'
+
+// ---------- Données ----------
+
+const rubriqueOf = book => rubriques.find(r => r.id === book.rubrique)
+const colorOf = book => rubriqueOf(book)?.color ?? 'gray'
+const authorsOf = book => book.authors.split(',').map(a => a.trim()).filter(Boolean)
+const seriesLine = book => [book.series, book.volume && `tome ${book.volume}`].filter(Boolean).join(' · ')
+
+async function saveBook(book) {
+  await commit({ books: [book] })
+  const index = books.findIndex(b => b.id === book.id)
+  if (index < 0) books.push(book)
+  else books[index] = book
+  render()
+}
+
+/** Toute écriture passe par ici, pour signaler un échec au lieu de le cacher. */
+async function commit(changes) {
+  try {
+    await write(changes)
+  } catch (error) {
+    toast("L'enregistrement a échoué. Vérifiez l'espace libre du téléphone.")
+    throw error
+  }
+}
+
+const coverCache = async action => { try { await action(await caches.open('couvertures')) } catch { /* hors ligne : sans gravité */ } }
+const keepCover = url => url.startsWith('https:') && coverCache(async cache => {
+  // La BnF ne permet pas de vérifier la réponse ; Open Library si.
+  const opaque = url.startsWith('https://catalogue.bnf.fr/')
+  const response = await fetch(url, { mode: opaque ? 'no-cors' : 'cors' })
+  if (opaque || response.ok) await cache.put(url, response)
+})
+const dropCover = url => url && !books.some(b => b.cover === url) && coverCache(cache => cache.delete(url))
+
+// ---------- Affichage ----------
+
+const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`
+const cover = (book, color = colorOf(book)) => `<span class="cover" style="--c:var(--${color})" aria-hidden="true"><em>${esc(book.title)}</em>${
+  book.cover ? `<img src="${esc(book.cover)}" alt="" loading="lazy">` : ''}</span>`
+
+// Une couverture qui ne charge pas laisse voir la couverture de remplacement.
+// On l'oublie aussi du cache, pour réessayer la prochaine fois.
+document.addEventListener('error', event => {
+  if (!event.target.matches?.('.cover img')) return
+  const url = event.target.src
+  event.target.remove()
+  coverCache(cache => cache.delete(url))
+}, true)
+
+const row = book => `<div class="row">
+  <button class="open" data-act="book" data-id="${esc(book.id)}">${cover(book)}<span class="text">
+    <b>${esc(book.title)}</b>
+    ${seriesLine(book) ? `<span>${esc(seriesLine(book))}</span>` : ''}
+    ${book.authors ? `<span class="muted">${esc(book.authors)}</span>` : ''}
+    ${book.borrower ? `<span class="lent">Prêté à ${esc(book.borrower)}</span>` : ''}
+  </span></button>
+  <button class="read" data-act="read" data-id="${esc(book.id)}" aria-pressed="${book.read}" aria-label="Lu : ${esc(book.title)}"><i>${icon('check')}</i></button>
+</div>`
+
+function visibleBooks() {
+  const words = fold(search).split(/\s+/).filter(Boolean)
+  const found = books.filter(book => {
+    if (filters.rubrique && (rubriqueOf(book)?.id ?? 'none') !== filters.rubrique) return false
+    if (filters.read && book.read !== (filters.read === 'yes')) return false
+    if (filters.loan && Boolean(book.borrower) !== (filters.loan === 'yes')) return false
+    if (filters.author && !authorsOf(book).includes(filters.author)) return false
+    const text = fold([book.title, book.authors, book.series, book.volume, book.publisher, book.year, book.isbn,
+      book.borrower, book.notes, rubriqueOf(book)?.name].join(' '))
+    return words.every(word => text.includes(word))
+  })
+  const surname = book => authorsOf(book)[0]?.split(' ').at(-1) ?? '\uffff'
+  const bySeries = (a, b) => compare(a.series || a.title, b.series || b.title) || compare(a.volume, b.volume) || compare(a.title, b.title)
+  return found.sort({
+    recent: (a, b) => b.added - a.added,
+    title: (a, b) => compare(a.title, b.title),
+    author: (a, b) => compare(surname(a), surname(b)) || bySeries(a, b),
+    series: bySeries,
+  }[sort])
+}
+
+const needsInstall = () => /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone
+
+const views = {
+  library() {
+    const unsorted = books.some(b => !rubriqueOf(b))
+    const chips = [['', 'Tout'], ...rubriques.map(r => [r.id, r.name]), ...(unsorted ? [['none', 'Sans rubrique']] : [])]
+    const filtering = filters.read || filters.loan || filters.author
+    return `${needsInstall() ? `<p class="notice"><b>Installez d'abord l'app :</b> dans Safari, touchez Partager puis « Sur l'écran d'accueil », et ouvrez-la depuis sa nouvelle icône. Les livres ajoutés ici, dans Safari, ne s'y retrouveront pas.</p>` : ''}
+    <div class="top"><h1>Ma bibliothèque</h1>
+      <button class="icon" data-act="add" aria-label="Ajouter un livre à la main">${icon('plus')}</button>
+      <button class="icon ${filtering ? 'on' : ''}" data-act="filters" aria-label="Filtrer et trier">${icon('filter')}</button></div>
+    <input type="search" id="search" placeholder="Titre, auteur, série, éditeur…" aria-label="Rechercher" value="${esc(search)}" autocomplete="off" autocorrect="off" enterkeyhint="search">
+    <div class="chips">${chips.map(([id, name]) => `<button class="chip" data-act="chip" data-id="${esc(id)}" aria-pressed="${filters.rubrique === id}">${esc(name)}</button>`).join('')}</div>
+    <div id="results">${results()}</div>`
+  },
+
+  rubriques() {
+    const tiles = [...rubriques]
+    if (books.some(b => !rubriqueOf(b))) tiles.push({ id: 'none', name: 'Sans rubrique', color: 'gray' })
+    return `<div class="top"><h1>Rubriques</h1><button class="icon" data-act="new-rubrique" aria-label="Nouvelle rubrique">${icon('plus')}</button></div>
+    <div class="tiles">${tiles.map(r => {
+      const own = books.filter(b => (rubriqueOf(b)?.id ?? 'none') === r.id)
+      const stack = [...own].sort((a, b) => Boolean(b.cover) - Boolean(a.cover) || b.added - a.added).slice(0, 3)
+      return `<div class="tile" style="--c:var(--${r.color})"><button class="go" data-act="open-rubrique" data-id="${esc(r.id)}">
+        <span class="stack">${stack.map(b => cover(b)).join('') || '<span class="none"></span>'}</span>
+        <b>${esc(r.name)}</b><span class="muted">${own.length ? `${plural(own.length, 'livre')}, ${plural(own.filter(b => b.read).length, 'lu')}` : 'Aucun livre'}</span>
+      </button>${r.id === 'none' ? '' : `<button class="edit" data-act="edit-rubrique" data-id="${esc(r.id)}" aria-label="Modifier ${esc(r.name)}">Modifier</button>`}</div>`
+    }).join('')}</div>`
+  },
+
+  loans() {
+    const people = Map.groupBy
+      ? Map.groupBy(books.filter(b => b.borrower), b => b.borrower)
+      : books.filter(b => b.borrower).reduce((map, b) => map.set(b.borrower, [...(map.get(b.borrower) ?? []), b]), new Map())
+    const sorted = [...people].sort(([a], [b]) => compare(a, b))
+    return `<div class="top"><h1>Prêts</h1></div>${sorted.map(([name, own]) => `<section><h2>${esc(name)}</h2>${
+      own.sort((a, b) => compare(a.loanDate, b.loanDate)).map(b => `<div class="row"><button class="open" data-act="book" data-id="${esc(b.id)}">${cover(b)}<span class="text"><b>${esc(b.title)}</b>
+        ${seriesLine(b) ? `<span>${esc(seriesLine(b))}</span>` : ''}<span class="muted wrap">Depuis le ${longDate(b.loanDate)}</span></span></button>
+        <button class="secondary" data-act="returned" data-id="${esc(b.id)}" aria-label="${esc(b.title)} est rendu">Rendu</button></div>`).join('')}</section>`).join('')
+      || '<div class="empty"><b>Aucun livre prêté</b><p>Ouvrez un livre puis touchez « Prêter ce livre ». Il apparaîtra ici, classé par personne.</p></div>'}`
+  },
+
+  backup() {
+    const last = localStorage.getItem('sauvegarde')
+    return `<div class="top"><h1>Sauvegarde</h1></div>
+    <p>Vos livres sont enregistrés uniquement sur ce téléphone. Faites une sauvegarde de temps en temps, par exemple dans l'app Fichiers ou par e-mail, pour les retrouver si vous changez d'iPhone ou supprimez l'app.</p>
+    <div class="stackv"><button class="primary" data-act="export" ${books.length ? '' : 'disabled'}>Sauvegarder mes ${plural(books.length, 'livre')}</button>
+    <label class="filebtn">Restaurer une sauvegarde<input type="file" id="import" accept=".json,application/json"></label>
+    <p class="muted">Dernière sauvegarde : ${last ? longDate(last) : 'jamais'}</p></div>`
+  },
+}
+
+function results() {
+  if (!books.length) return '<div class="empty"><b>Votre bibliothèque est vide</b><p>Scannez le code-barres au dos d\'un livre pour l\'ajouter.</p><button class="primary" data-act="scan">Scanner un livre</button></div>'
+  const found = visibleBooks()
+  const filtering = search || Object.values(filters).some(Boolean)
+  if (!found.length) return '<div class="empty"><b>Aucun résultat</b><p>Aucun livre ne correspond à cette recherche ou à ces filtres.</p><button class="secondary" data-act="clear">Tout afficher</button></div>'
+  return `<div class="count"><span>${plural(found.length, 'livre')}</span>${filtering ? '<button class="filebtn" data-act="clear">Tout afficher</button>' : ''}</div>${found.map(row).join('')}`
+}
+
+function render() {
+  const chipsScroll = $('.chips')?.scrollLeft ?? 0
+  $('#view').innerHTML = views[tab]()
+  if ($('.chips')) $('.chips').scrollLeft = chipsScroll
+  document.querySelectorAll('[data-tab]').forEach(button => {
+    if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page')
+    else button.removeAttribute('aria-current')
+  })
+}
+
+let toastTimer
+function toast(message) {
+  const box = $('#toast')
+  // Un dialogue ouvert recouvre la page : le message doit être dedans pour rester visible.
+  ;([...document.querySelectorAll('dialog[open]')].at(-1) ?? document.body).append(box)
+  box.textContent = message
+  box.classList.add('on')
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => box.classList.remove('on'), 2800)
+}
+
+// ---------- Panneaux ----------
+
+/** Ouvre un panneau et renvoie la valeur passée à close(), ou undefined s'il est annulé. */
+function openSheet(dialog, html, setup) {
+  return new Promise(resolve => {
+    const rescueToast = () => { if (dialog.contains($('#toast'))) document.body.append($('#toast')) }
+    rescueToast()
+    dialog.innerHTML = html
+    let finished = false
+    const close = result => {
+      if (finished) return
+      finished = true
+      if (dialog.open) dialog.close()
+      rescueToast()
+      dialog.innerHTML = ''
+      resolve(result)
+    }
+    // L'événement « close » arrive en retard : on l'ignore si un autre panneau s'est ouvert entre-temps.
+    dialog.onclose = () => { if (!dialog.open) close() }
+    dialog.onclick = event => { if (event.target.closest('[data-close]')) close() }
+    setup?.(close)
+    dialog.showModal()
+    dialog.scrollTop = 0
+  })
+}
+
+const bar = (title, action) => `<div class="bar"><button type="button" data-close>Annuler</button><strong>${esc(title)}</strong>${action ? `<button>${esc(action)}</button>` : '<span></span>'}</div>`
+
+const ask = (title, text, action, danger = true) => openSheet($('#top-sheet'), `<div class="stackv"><h2 style="margin:0">${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ''}
+  <button class="primary" ${danger ? 'style="background:var(--danger);color:var(--bg)"' : ''} data-ok>${esc(action)}</button><button class="secondary" data-close>Annuler</button></div>`,
+  close => { $('#top-sheet [data-ok]').onclick = () => close(true) })
+
+const option = (value, label, current) => `<option value="${esc(value)}" ${value === current ? 'selected' : ''}>${esc(label)}</option>`
+
+const blankBook = () => ({ id: newId(), title: '', authors: '', series: '', volume: '', publisher: '', year: '', isbn: '', notes: '',
+  cover: '', read: false, rubrique: '', borrower: '', loanDate: '', added: Date.now() })
+
+function bookForm(book, { isNew, message } = {}) {
+  let coverUrl = book.cover
+  const input = (name, label, extra = '') => `<label>${label}<input name="${name}" value="${esc(book[name])}" autocomplete="off" ${extra}></label>`
+  return openSheet($('#sheet'), `<form>${bar(isNew ? 'Nouveau livre' : 'Modifier', isNew ? 'Ajouter' : 'Enregistrer')}
+    ${message ? `<p class="notice">${esc(message)}</p>` : ''}
+    <div class="fields"><div class="cover-edit"><span id="cover-preview" style="--w:76px"></span><label class="filebtn"><span></span><input type="file" accept="image/*" id="cover-file"></label></div>
+    ${input('title', 'Titre', 'required')}
+    ${input('authors', 'Auteurs, séparés par une virgule')}
+    <label>Rubrique<select name="rubrique">${option('', 'Sans rubrique', book.rubrique)}${rubriques.map(r => option(r.id, r.name, book.rubrique)).join('')}</select></label>
+    <label class="toggle">J'ai lu ce livre<input type="checkbox" name="read" ${book.read ? 'checked' : ''}></label>
+    ${input('series', 'Série')}
+    <div class="two">${input('volume', 'Tome', 'inputmode="numeric"')}${input('year', 'Année', 'inputmode="numeric"')}</div>
+    ${input('publisher', 'Éditeur')}${input('isbn', 'ISBN')}
+    <label>Notes<textarea name="notes" rows="3">${esc(book.notes)}</textarea></label></div></form>`,
+  close => {
+    const form = $('#sheet form')
+    const preview = () => {
+      const color = rubriques.find(r => r.id === form.rubrique.value)?.color ?? 'gray'
+      $('#cover-preview').innerHTML = cover({ title: form.elements.title.value, cover: coverUrl }, color)
+      $('.filebtn span', form).textContent = coverUrl ? 'Changer la couverture' : 'Ajouter une couverture'
+    }
+    preview()
+    form.rubrique.onchange = form.elements.title.onchange = preview
+    $('#cover-file').onchange = async event => {
+      try { coverUrl = await shrinkImage(event.target.files[0]); preview() } catch { toast("Cette image n'a pas pu être lue.") }
+    }
+    form.onsubmit = event => {
+      event.preventDefault()
+      const result = { ...book, cover: coverUrl, read: form.read.checked }
+      for (const name of ['title', 'authors', 'series', 'volume', 'year', 'publisher', 'isbn', 'notes', 'rubrique']) result[name] = form.elements[name].value.trim()
+      if (!result.title) return toast('Donnez un titre au livre.')
+      result.isbn = normalizeISBN(result.isbn) ?? result.isbn
+      close(result)
+    }
+  })
+}
+
+async function shrinkImage(file) {
+  const url = URL.createObjectURL(file)
+  try {
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    const scale = Math.min(1, 600 / image.naturalWidth)
+    const canvas = Object.assign(document.createElement('canvas'), { width: image.naturalWidth * scale, height: image.naturalHeight * scale })
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/jpeg', 0.82)
+  } finally { URL.revokeObjectURL(url) }
+}
+
+async function editBook(book, options = {}) {
+  const result = await bookForm(book, options)
+  if (!result) return false
+  await saveBook(result)
+  if (result.cover !== book.cover) dropCover(book.cover)
+  if (result.cover && (options.isNew || result.cover !== book.cover)) keepCover(result.cover)
+  return true
+}
+
+async function showBook(id) {
+  for (;;) {
+    const book = books.find(b => b.id === id)
+    if (!book) return
+    const line = (label, value) => value ? `<div class="line"><span class="muted">${label}</span><span>${esc(value)}</span></div>` : ''
+    const action = await openSheet($('#sheet'), `<div class="bar"><button data-close>Fermer</button><button data-do="edit">Modifier</button></div>
+      <div class="hero">${cover(book)}<b>${esc(book.title)}</b>${seriesLine(book) ? `<span>${esc(seriesLine(book))}</span>` : ''}<span class="muted">${esc(book.authors)}</span></div>
+      <div class="box"><label class="toggle">J'ai lu ce livre<input type="checkbox" ${book.read ? 'checked' : ''}></label>
+      ${book.borrower ? `<div class="line"><span class="lent">Prêté à ${esc(book.borrower)}</span><span class="muted">depuis le ${longDate(book.loanDate)}</span></div><button class="line" data-do="return">Marquer comme rendu</button>`
+        : '<button class="line" data-do="lend">Prêter ce livre</button>'}</div>
+      <div class="box">${line('Rubrique', rubriqueOf(book)?.name ?? 'Sans rubrique')}${line('Éditeur', book.publisher)}${line('Année', book.year)}${line('ISBN', book.isbn)}</div>
+      ${book.notes ? `<div class="box"><p class="notes">${esc(book.notes)}</p></div>` : ''}
+      <div class="box"><button class="line danger" data-do="delete">Supprimer de ma bibliothèque</button></div>`,
+    close => {
+      $('#sheet [type=checkbox]').onchange = event => saveBook({ ...books.find(b => b.id === id), read: event.target.checked })
+      document.querySelectorAll('#sheet [data-do]').forEach(button => { button.onclick = () => close(button.dataset.do) })
+    })
+    const current = books.find(b => b.id === id)
+    if (action === 'edit') await editBook(current)
+    else if (action === 'lend') await lend(current)
+    else if (action === 'return') await giveBack(current)
+    else if (action === 'delete') {
+      if (await ask(`Supprimer « ${current.title} » ?`, 'Le livre sera retiré de votre bibliothèque.', 'Supprimer')) {
+        await commit({ deleteBooks: [id] })
+        books = books.filter(b => b.id !== id)
+        dropCover(current.cover)
+        render()
+        return
+      }
+    } else return
+  }
+}
+
+async function lend(book) {
+  const names = [...new Set(books.map(b => b.borrower).filter(Boolean))].sort(compare)
+  const result = await openSheet($('#sheet'), `<form>${bar('Prêter à…', 'Prêter')}<div class="fields"><p>${esc(book.title)}</p>
+    <label>Prénom<input name="person" required autocapitalize="words" autocomplete="off"></label>
+    ${names.length ? `<div class="chips">${names.map(n => `<button type="button" class="chip">${esc(n)}</button>`).join('')}</div>` : ''}
+    <label>Prêté le<input type="date" name="date" value="${today()}" max="${today()}" required></label></div></form>`,
+  close => {
+    const form = $('#sheet form')
+    form.querySelectorAll('.chip').forEach(chip => { chip.onclick = () => { form.person.value = chip.textContent } })
+    form.onsubmit = event => {
+      event.preventDefault()
+      if (form.person.value.trim()) close({ borrower: form.person.value.trim(), loanDate: form.date.value })
+    }
+  })
+  if (result) {
+    await saveBook({ ...book, ...result })
+    toast(`Prêté à ${result.borrower}`)
+  }
+}
+
+async function giveBack(book) {
+  await saveBook({ ...book, borrower: '', loanDate: '' })
+  toast(`${book.borrower} a rendu le livre`)
+}
+
+async function editRubrique(rubrique) {
+  const current = rubrique ?? { id: newId(), name: '', color: 'teal', order: Math.max(-1, ...rubriques.map(r => r.order)) + 1 }
+  const result = await openSheet($('#sheet'), `<form>${bar(rubrique ? 'Modifier la rubrique' : 'Nouvelle rubrique', rubrique ? 'Enregistrer' : 'Créer')}
+    <div class="fields"><label>Nom<input name="label" value="${esc(current.name)}" placeholder="Policier, Cuisine, Comics…" required autocomplete="off"></label>
+    <fieldset class="swatches"><legend>Couleur</legend>${Object.entries(COLORS).map(([key, label]) => `<label style="--c:var(--${key})"><input type="radio" name="color" value="${key}" aria-label="${label}" ${key === current.color ? 'checked' : ''}></label>`).join('')}</fieldset>
+    ${rubrique ? '<button type="button" class="secondary danger" data-delete>Supprimer la rubrique</button>' : ''}</div></form>`,
+  close => {
+    const form = $('#sheet form')
+    form.onsubmit = event => {
+      event.preventDefault()
+      if (form.label.value.trim()) close({ ...current, name: form.label.value.trim(), color: form.color.value })
+    }
+    $('[data-delete]', form)?.addEventListener('click', () => close('delete'))
+  })
+  if (!result) return
+  if (result === 'delete') {
+    if (!await ask(`Supprimer « ${rubrique.name} » ?`, 'Ses livres restent dans votre bibliothèque, sans rubrique.', 'Supprimer')) return
+    const moved = books.filter(b => b.rubrique === rubrique.id).map(b => ({ ...b, rubrique: '' }))
+    await commit({ deleteRubriques: [rubrique.id], books: moved })
+    books = books.map(b => moved.find(m => m.id === b.id) ?? b)
+    rubriques = rubriques.filter(r => r.id !== rubrique.id)
+    if (filters.rubrique === rubrique.id) filters.rubrique = ''
+  } else {
+    await commit({ rubriques: [result] })
+    rubriques = [...rubriques.filter(r => r.id !== result.id), result].sort((a, b) => a.order - b.order)
+  }
+  render()
+}
+
+async function editFilters() {
+  const authors = [...new Set(books.flatMap(authorsOf))].sort(compare)
+  const result = await openSheet($('#sheet'), `<form>${bar('Filtrer et trier', 'Appliquer')}<div class="fields">
+    <label>Lecture<select name="read">${option('', 'Tous', filters.read)}${option('yes', 'Lus', filters.read)}${option('no', 'Non lus', filters.read)}</select></label>
+    <label>Prêt<select name="loan">${option('', 'Tous', filters.loan)}${option('yes', 'Prêtés', filters.loan)}${option('no', 'Chez moi', filters.loan)}</select></label>
+    <label>Auteur<select name="author">${option('', 'Tous', filters.author)}${authors.map(a => option(a, a, filters.author)).join('')}</select></label>
+    <label>Trier par<select name="sort">${Object.entries(SORTS).map(([key, label]) => option(key, label, sort)).join('')}</select></label></div></form>`,
+  close => { $('#sheet form').onsubmit = event => { event.preventDefault(); close(Object.fromEntries(new FormData(event.target))) } })
+  if (!result) return
+  sort = result.sort
+  localStorage.setItem('tri', sort)
+  filters = { rubrique: filters.rubrique, read: result.read, loan: result.loan, author: result.author }
+  render()
+}
+
+// ---------- Scanner ----------
+
+const scanner = $('#scanner')
+const HINT = 'Placez le code-barres dans le cadre, à 15-20\u00a0cm'
+let busy = false
+let added = 0
+let last = { code: '', time: 0 }
+const hint = text => { $('#scan-hint').textContent = text }
+
+const camera = new Camera($('video', scanner), code => {
+  if (busy) return
+  // Le livre qu'on vient de traiter est souvent encore devant l'objectif.
+  if (code === last.code && Date.now() - last.time < 4000) return
+  last = { code, time: Date.now() }
+  const isbn = normalizeISBN(code)
+  if (!isbn) return hint("Ce code-barres n'est pas un ISBN. Cherchez celui qui commence par 978 ou 979.")
+  scanner.classList.add('hit')
+  handleISBN(isbn)
+})
+
+async function startCamera() {
+  try {
+    await camera.start()
+    $('[data-scan=torch]').hidden = !camera.hasTorch
+  } catch (error) {
+    console.warn(error)
+    hint(error.name === 'NotAllowedError'
+      ? "L'accès à l'appareil photo est refusé. Autorisez-le dans Réglages, ou utilisez une photo ou l'ISBN."
+      : "L'appareil photo n'est pas disponible. Utilisez une photo ou tapez l'ISBN.")
+  }
+}
+
+function openScanner() {
+  added = 0
+  busy = false
+  $('#scan-count').textContent = ''
+  hint(HINT)
+  scanner.showModal()
+  startCamera()
+}
+
+async function handleISBN(isbn) {
+  if (busy) return
+  busy = true
+  try {
+    const existing = books.find(b => b.isbn === isbn)
+    if (existing && !await ask('Déjà dans votre bibliothèque', existing.title, 'Ajouter quand même', false)) return hint(HINT)
+    hint('Recherche du livre…')
+    const book = { ...blankBook(), isbn }
+    let message
+    try {
+      const info = await findBook(isbn)
+      if (info) {
+        for (const key of ['title', 'series', 'volume', 'publisher', 'year']) book[key] = info[key]
+        book.authors = info.authors.join(', ')
+        book.rubrique = rubriques.some(r => r.id === info.kind) ? info.kind : ''
+        book.cover = await findCover(isbn, info.ark)
+      } else message = 'Ce livre est inconnu des catalogues. Complétez sa fiche à la main.'
+    } catch (error) {
+      console.warn(error)
+      message = "Le catalogue n'a pas répondu. Vérifiez votre connexion, ou complétez la fiche à la main."
+    }
+    // L'utilisateur a fermé le scanner pendant la recherche.
+    if (!scanner.open) return
+    if (await editBook(book, { isNew: true, message })) {
+      added++
+      $('#scan-count').textContent = plural(added, 'livre') + (added > 1 ? ' ajoutés' : ' ajouté')
+    }
+    hint(HINT)
+  } finally {
+    busy = false
+    last.time = Date.now()
+    scanner.classList.remove('hit')
+  }
+}
+
+scanner.addEventListener('close', () => camera.stop())
+$('[data-scan=close]').onclick = () => scanner.close()
+let torch = false
+$('[data-scan=torch]').onclick = async () => { if (await camera.set({ torch: !torch })) torch = !torch }
+$('#isbn-form').onsubmit = event => {
+  event.preventDefault()
+  const input = event.target.isbn
+  const isbn = normalizeISBN(input.value)
+  if (!isbn) return hint("Cet ISBN n'est pas valide. Vérifiez les 10 ou 13 chiffres.")
+  input.value = ''
+  input.blur()
+  handleISBN(isbn)
+}
+$('.photo input').onchange = async event => {
+  const file = event.target.files[0]
+  event.target.value = ''
+  if (!file) return
+  hint('Lecture de la photo…')
+  const isbn = normalizeISBN(await readImage(file).catch(() => null) ?? '')
+  if (isbn) handleISBN(isbn)
+  else hint('Aucun code-barres de livre trouvé. Reprenez la photo de plus près, bien nette.')
+}
+// iOS coupe la caméra quand l'app passe en arrière-plan.
+document.addEventListener('visibilitychange', () => {
+  if (!scanner.open) return
+  if (document.hidden) camera.stop()
+  else startCamera()
+})
+
+// ---------- Sauvegarde ----------
+
+async function exportBackup() {
+  const name = `ma-biblio-${today()}.json`
+  const file = new File([JSON.stringify({ app: 'ma-biblio', version: 1, books, rubriques })], name, { type: 'application/json' })
+  if (/iPhone|iPad|Android/.test(navigator.userAgent) && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }) } catch (error) {
+      if (error.name !== 'AbortError') toast("La sauvegarde n'a pas pu être partagée.")
+      return
+    }
+  } else {
+    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: name })
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000)
+  }
+  localStorage.setItem('sauvegarde', today())
+  render()
+}
+
+async function importBackup(file) {
+  let data
+  try { data = JSON.parse(await file.text()) } catch { /* message ci-dessous */ }
+  if (data?.app !== 'ma-biblio' || !Array.isArray(data.books) || !Array.isArray(data.rubriques)) return toast("Ce fichier n'est pas une sauvegarde de Ma Biblio.")
+  const text = value => typeof value === 'string' ? value : ''
+  const newBooks = data.books.filter(b => b?.id && b.title).map(b => {
+    const book = blankBook()
+    for (const key of Object.keys(book)) if (typeof book[key] === 'string') book[key] = text(b[key])
+    if (!/^(https:|data:image\/)/.test(book.cover)) book.cover = ''
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(book.loanDate)) book.loanDate = book.borrower ? today() : ''
+    return { ...book, read: b.read === true, added: Number(b.added) || Date.now() }
+  })
+  const newRubriques = data.rubriques.filter(r => r?.id && r.name).map(r => ({
+    id: String(r.id), name: String(r.name), color: r.color in COLORS ? r.color : 'teal', order: Number(r.order) || 0 }))
+  if (!await ask(`Restaurer ${plural(newBooks.length, 'livre')} ?`, 'Ils seront ajoutés à votre bibliothèque. Un livre déjà présent reprendra sa version sauvegardée.', 'Restaurer', false)) return
+  await commit({ books: newBooks, rubriques: newRubriques })
+  await load()
+  render()
+  toast(plural(newBooks.length, 'livre') + (newBooks.length > 1 ? ' restaurés' : ' restauré'))
+  for (const book of newBooks) if (book.cover) await keepCover(book.cover)
+}
+
+// ---------- Actions ----------
+
+const actions = {
+  scan: openScanner,
+  add: () => editBook({ ...blankBook(), rubrique: rubriques.some(r => r.id === filters.rubrique) ? filters.rubrique : '' }, { isNew: true }),
+  filters: editFilters,
+  book: showBook,
+  read: id => { const book = books.find(b => b.id === id); return saveBook({ ...book, read: !book.read }) },
+  returned: id => giveBack(books.find(b => b.id === id)),
+  chip: id => { filters.rubrique = id; render() },
+  clear: () => { search = ''; filters = noFilters(); render() },
+  'open-rubrique': id => { filters = { ...noFilters(), rubrique: id }; search = ''; tab = 'library'; render(); scrollTo(0, 0) },
+  'new-rubrique': () => editRubrique(),
+  'edit-rubrique': id => editRubrique(rubriques.find(r => r.id === id)),
+  export: exportBackup,
+}
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-act], [data-tab]')
+  if (!button) return
+  if (button.dataset.tab) { tab = button.dataset.tab; render(); scrollTo(0, 0) }
+  else actions[button.dataset.act](button.dataset.id)
+})
+document.addEventListener('input', event => {
+  if (event.target.id !== 'search') return
+  search = event.target.value
+  $('#results').innerHTML = results()
+})
+document.addEventListener('keydown', event => { if (event.target.id === 'search' && event.key === 'Enter') event.target.blur() })
+document.addEventListener('change', event => { if (event.target.id === 'import' && event.target.files[0]) importBackup(event.target.files[0]) })
+
+async function load() {
+  ({ books, rubriques } = await loadAll())
+  rubriques.sort((a, b) => a.order - b.order)
+}
+
+try {
+  await load()
+  render()
+} catch (error) {
+  console.error(error)
+  $('#view').innerHTML = '<div class="empty"><b>Impossible d\'ouvrir la bibliothèque</b><p>Le stockage est bloqué. Quittez la navigation privée, puis rouvrez l\'app.</p></div>'
+}
+navigator.storage?.persist?.()
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.warn)
