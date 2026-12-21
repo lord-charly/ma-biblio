@@ -1,6 +1,6 @@
 import { loadAll, write, getAccount, countPending, forgetAccount } from './store.js'
 import { link, sync } from './sync.js'
-import { normalizeISBN, findBook, findCover, searchBooks, findVolume } from './lookup.js'
+import { normalizeISBN, findBook, findCover, searchBooks, volumeEditions, titleEditions, seriesTitles, commonTitle, firstCover } from './lookup.js'
 import { Camera, readImage, prepare } from './scanner.js'
 import { needsFrench, withFrench } from './translate.js'
 import { searchMedia, findPoster, releaseDate, filmId, postersFor } from './media.js'
@@ -16,7 +16,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '20'
+const VERSION = '21'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -154,27 +154,36 @@ function bookList(found) {
   }
   return layout === 'mosaique' ? `<div class="mosaic">${items.join('')}</div>` : items.join('')
 }
-// Tomes pas achetés : titre et couverture trouvés au catalogue de la BnF, gardés sur le téléphone.
-const missingInfo = (() => { try { return JSON.parse(localStorage.getItem('tomes-manquants')) ?? {} } catch { return {} } })()
+// Tomes pas achetés : titre (Wikidata, sinon BnF) et couverture (BnF, Open Library, Inventaire), gardés sur le téléphone.
+const MISSING_KEY = 'tomes-manquants-2'
+const missingInfo = (() => { try { return JSON.parse(localStorage.getItem(MISSING_KEY)) ?? {} } catch { return {} } })()
+localStorage.removeItem('tomes-manquants')
 const looking = new Set()
+async function findTome(c, n, titles, publisher) {
+  const named = titles[n] ?? ''
+  // Le titre donné par Wikidata est fiable s'il existe au catalogue ; sinon on cherche par numéro.
+  const byTitle = named ? await titleEditions(named, c.name) : []
+  const editions = byTitle.length ? byTitle : await volumeEditions(c.name, n, publisher)
+  const found = await firstCover(editions)
+  const edition = found?.edition ?? editions[0]
+  return { at: Date.now(), cover: found?.url ?? '', title: byTitle.length ? named : commonTitle(editions, c.name),
+    isbn: edition?.isbn ?? '', publisher: edition?.publisher ?? '', year: edition?.year ?? '' }
+}
 async function findMissing(c) {
-  const stale = info => !info || (!info.cover && Date.now() - info.at > 7 * 864e5)
-  const wanted = c.missing.filter(n => stale(missingInfo[`${c.key}|${n}`])).slice(0, 30)
+  const stale = info => !info || (!info.cover && Date.now() - info.at > 864e5)
+  const wanted = c.missing.filter(n => stale(missingInfo[`${c.key}|${n}`])).slice(0, 40)
   if (!wanted.length || looking.has(c.key) || !navigator.onLine) return
   looking.add(c.key)
   const publisher = c.list.find(b => b.publisher)?.publisher ?? ''
   try {
-    // Trois tomes à la fois, pour ne pas surcharger le catalogue.
-    for (let i = 0; i < wanted.length; i += 3) {
-      await Promise.all(wanted.slice(i, i + 3).map(async n => {
-        try {
-          const found = await findVolume(c.name, n, publisher)
-          const url = found ? await findCover(found.isbn, found.ark) : ''
-          missingInfo[`${c.key}|${n}`] = { at: Date.now(), cover: url, title: found?.title ?? '', isbn: found?.isbn ?? '', publisher: found?.publisher ?? '', year: found?.year ?? '' }
-        } catch (error) { console.warn(error) }
-      }))
-      try { localStorage.setItem('tomes-manquants', JSON.stringify(missingInfo)) } catch { /* plein : sans gravité */ }
+    const titles = await seriesTitles(c.name).catch(() => ({}))
+    // Un tome à la fois, avec une pause : la BnF refuse les demandes trop rapprochées.
+    // Si elle refuse quand même, on s'arrête : la suite sera cherchée à la prochaine ouverture de la série.
+    for (const n of wanted) {
+      try { missingInfo[`${c.key}|${n}`] = await findTome(c, n, titles, publisher) } catch (error) { console.warn(error); break }
+      try { localStorage.setItem(MISSING_KEY, JSON.stringify(missingInfo)) } catch { /* plein : sans gravité */ }
       if (tab === 'library' && openSeries === c.key && !$('dialog[open]')) render()
+      await new Promise(resolve => setTimeout(resolve, 1500))
     }
   } finally { looking.delete(c.key) }
 }

@@ -132,18 +132,66 @@ export async function searchBooks(text) {
     || compare(a.series || a.title, b.series || b.title) || compare(a.volume, b.volume))
 }
 
-/** Un tome précis d'une série au catalogue de la BnF, de préférence chez le même éditeur, ou null. */
-export async function findVolume(series, volume, publisher = '') {
-  const clean = text => text.replace(/["\\]/g, ' ').trim()
-  const key = text => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
-  const house = clean(publisher).split(/\s+/)[0]
-  const query = `bib.title all "${clean(series)}" and bib.anywhere all "${volume}"`
-  const pick = records => records.find(r => r.isbn && key(r.series) === key(series) && parseInt(r.volume, 10) === +volume && r.ark) ?? null
+// ---------- Tomes pas encore achetés ----------
+
+const keyOf = text => String(text ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+const quoted = text => text.replace(/["\\]/g, ' ').trim()
+const uniqueIsbn = list => list.filter((r, i) => list.findIndex(x => x.isbn === r.isbn) === i)
+
+/** Éditions d'un tome trouvées par la série et le numéro, celles du même éditeur d'abord. */
+export async function volumeEditions(series, volume, publisher = '') {
+  const query = `bib.title all "${quoted(series)}" and bib.anywhere all "${volume}"`
+  const house = quoted(publisher).split(/\s+/).find(word => !/^(e|é)ditions?$|^(les?|la|l'.*|d'.*|de|du)$/i.test(word)) ?? ''
+  const ok = r => r.isbn && r.ark && keyOf(r.series) === keyOf(series) && parseInt(r.volume, 10) === +volume
+  // Une requête à la fois : le catalogue refuse les demandes trop nombreuses.
   if (house) {
-    const found = pick(await searchBnF(`${query} and bib.publisher all "${house}"`, 30, 20000))
-    if (found) return found
+    const same = uniqueIsbn((await searchBnF(`${query} and bib.publisher all "${house}"`, 50, 20000)).filter(ok))
+    if (same.length) return same
   }
-  return pick(await searchBnF(query, 30, 20000))
+  return uniqueIsbn((await searchBnF(query, 50, 20000)).filter(ok))
+}
+
+/** Éditions d'un album connu par son titre, dans la série donnée (le nom de la série doit figurer dans la notice). */
+export async function titleEditions(title, series) {
+  if (keyOf(title).length < 4) return []
+  const found = await searchBnF(`bib.title all "${quoted(title)}" and bib.anywhere all "${quoted(series)}"`, 30, 20000)
+  const exact = r => keyOf(r.title) === keyOf(title)
+  const close = r => keyOf(r.title).includes(keyOf(title))
+  return uniqueIsbn([...found.filter(r => r.isbn && r.ark && exact(r)), ...found.filter(r => r.isbn && r.ark && !exact(r) && close(r))])
+}
+
+/** Titre de chaque tome d'une série d'après Wikidata : { 1: 'Astérix le Gaulois', 2: 'La Serpe d'or', … }. */
+export async function seriesTitles(series) {
+  const search = await (await get(`https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&origin=*&language=fr&uselang=fr&limit=7&search=${encodeURIComponent(series)}`)).json()
+  const ids = (search.search ?? []).filter(item => keyOf(item.label) === keyOf(series)).map(item => item.id)
+  if (!ids.length) return {}
+  const query = `SELECT ?serie ?num ?itemLabel WHERE { VALUES ?serie { ${ids.map(id => `wd:${id}`).join(' ')} }
+    ?item p:P179 ?part . ?part ps:P179 ?serie ; pq:P1545 ?num .
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "fr,en". } } LIMIT 1000`
+  const rows = (await (await get(`https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(query)}`, 20000)).json()).results.bindings
+  // La série qui a le plus de tomes numérotés l'emporte.
+  const groups = new Map()
+  for (const row of rows) groups.set(row.serie.value, [...(groups.get(row.serie.value) ?? []), row])
+  const best = [...groups.values()].sort((a, b) => b.length - a.length)[0] ?? []
+  const titles = {}
+  for (const row of best) if (/^\d+$/.test(row.num.value) && !/^Q\d+$/.test(row.itemLabel.value)) titles[+row.num.value] ??= row.itemLabel.value
+  return titles
+}
+
+/** Le titre le plus fréquent parmi les éditions, en écartant le seul nom de la série. */
+export function commonTitle(editions, series) {
+  const counts = new Map()
+  for (const r of editions) if (keyOf(r.title) && keyOf(r.title) !== keyOf(series)) counts.set(r.title, (counts.get(r.title) ?? 0) + 1)
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+}
+
+/** Première couverture trouvée parmi plusieurs éditions. */
+export async function firstCover(editions, tries = 4) {
+  for (const edition of editions.slice(0, tries)) {
+    const url = await findCover(edition.isbn, edition.ark)
+    if (url) return { url, edition }
+  }
+  return null
 }
 
 async function fromOpenLibrary(isbn) {
