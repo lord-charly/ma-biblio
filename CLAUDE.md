@@ -1,0 +1,58 @@
+# Ma Biblio
+
+Application web (PWA) gratuite pour iPhone : livres, BD, mangas, films et séries TV.
+En ligne : https://lord-charly.github.io/ma-biblio/ (GitHub Pages, branche `main`).
+
+## Travailler avec le propriétaire
+
+- Répondre en français, avec « vous », sans jargon.
+- Tout ce qui arrive sur `main` est aussitôt en ligne : demander un accord explicite avant chaque publication.
+- Demander aussi avant de supprimer des données ou de changer un réglage (Firebase, GitHub).
+- Ce dépôt est public : jamais d'e-mail, d'identifiant de compte, de mot de passe ni de clé privée dedans.
+- Les secrets sont collés par le propriétaire lui-même dans GitHub.
+
+## Technique
+
+- JavaScript sans framework ni étape de compilation. Pas de dépendance à installer pour l'app.
+- À chaque version, augmenter **ensemble** `VERSION` dans `app.js` (ex. `'16'`) et dans `sw.js` (ex. `'app-v16'`), sinon les iPhone gardent l'ancienne version.
+- Tout nouveau fichier de l'app doit être ajouté à la liste `FILES` de `sw.js`.
+- Test local : servir le dossier (ex. `python3 -m http.server`). La clé Firebase est limitée au site en ligne : connexion et synchronisation ne marchent pas en local.
+
+| Fichier | Rôle |
+| --- | --- |
+| `app.js` | Écrans, onglets, gestes, fiches, notifications côté iPhone |
+| `store.js` | Stockage local (IndexedDB `ma-biblio`) |
+| `cloud.js`, `sync.js` | Compte Firebase et synchronisation |
+| `lookup.js`, `translate.js` | Recherche de livres, traduction des titres japonais |
+| `scanner.js` | Scan des codes-barres |
+| `media.js` | Films : Wikipédia FR, affiches iTunes, dates de sortie Wikidata |
+| `tv.js` | Séries et épisodes : TVmaze |
+| `sw.js` | Hors ligne et réception des notifications |
+| `firestore.rules` | Copie des règles Firestore |
+| `robot/notify.mjs` | Robot des notifications |
+
+Livres, films et séries sont dans le même stockage ; films et séries ont `type: 'film'` ou `'tv'`.
+
+## Firebase
+
+- Projet `ma-biblio-420ec`, offre gratuite Spark, connexion par e-mail et mot de passe.
+- `users/{uid}/items/…` : bibliothèque. `users/{uid}/push/…` : appareils abonnés. `robot/{uid}` : notifications déjà envoyées.
+- Modifier `firestore.rules` ici ne suffit pas : il faut aussi publier les règles dans la console Firebase.
+- La clé d'API visible dans le code est normale (clé web, limitée au site). Ne pas la révoquer.
+
+## Notifications
+
+- `.github/workflows/notifications.yml` lance le robot chaque jour à 7 h UTC.
+- Il prévient d'un nouvel épisode d'une série commencée, et d'un film « À voir » le jour de sa sortie au cinéma en France (à défaut : États-Unis, puis date la plus ancienne).
+- Secrets GitHub : `FIREBASE_SERVICE_ACCOUNT` et `VAPID_PRIVATE_KEY`. La clé publique VAPID dans `app.js` va avec : en changer oblige à réactiver les notifications sur chaque appareil.
+- Test : Actions > Notifications > Run workflow, en cochant « Envoyer aussi une notification de test ».
+- GitHub met le robot en pause après 60 jours sans activité dans le dépôt.
+
+## Choix déjà faits
+
+- Onglets : Livres, Collections, scan, Films, Séries TV. Compte en haut à gauche. Pas d'onglet Prêts ; les rubriques se gèrent dans Compte.
+- Livres : glisser à droite supprime, glisser à gauche marque lu ou non lu. Pas de pastille ni de coche dans la liste.
+- Films et séries : suivi inspiré de l'app Bingers, épisode par épisode.
+- Titres japonais affichés « traduction française (original) ».
+- La caméra reste en veille entre deux scans pour limiter les demandes d'autorisation.
+- Uniquement des services gratuits et sans clé pour les recherches.
