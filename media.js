@@ -55,6 +55,27 @@ async function fromItunes(text, type, signal) {
   return [...shows.values()]
 }
 
+/** Affiches des pages Wikipédia en anglais, par fiche Wikidata : { Q123: url }. */
+export async function postersFor(qids, signal) {
+  const ids = [...new Set(qids.filter(Boolean))].slice(0, 50)
+  if (!ids.length) return {}
+  const data = await getJSON(`https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&origin=*&props=sitelinks&sitefilter=enwiki&ids=${ids.join('|')}`, signal)
+  const byTitle = {}
+  for (const [qid, entity] of Object.entries(data.entities ?? {})) {
+    const title = entity.sitelinks?.enwiki?.title
+    if (title) byTitle[title] = qid
+  }
+  if (!Object.keys(byTitle).length) return {}
+  const pages = await getJSON('https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&prop=pageimages&piprop=thumbnail&pithumbsize=600&pilicense=any&pilimit=50&titles=' + encodeURIComponent(Object.keys(byTitle).join('|')), signal)
+  const asked = Object.fromEntries((pages.query?.normalized ?? []).map(n => [n.to, n.from]))
+  const posters = {}
+  for (const page of Object.values(pages.query?.pages ?? {})) {
+    const qid = byTitle[asked[page.title] ?? page.title]
+    if (qid && page.thumbnail?.source) posters[qid] = page.thumbnail.source.split('?')[0]
+  }
+  return posters
+}
+
 /** Films (type « film ») ou séries TV (type « tv ») qui correspondent au texte. */
 export async function searchMedia(text, type, signal) {
   const [wiki, store] = await Promise.allSettled([fromWikipedia(text, type, signal), fromItunes(text, type, signal)])
@@ -67,12 +88,24 @@ export async function searchMedia(text, type, signal) {
     if (twin) { twin.cover ||= r.cover; if (!twin.authors.length) twin.authors = r.authors }
     else if (!titles.has(fold(r.title))) { titles.add(fold(r.title)); results.push(r) }
   }
-  return results.slice(0, 12)
+  const shown = results.slice(0, 12)
+  // Apple ne trouve presque plus de films : les affiches viennent surtout de Wikipédia en anglais.
+  if (type === 'film') {
+    try {
+      const posters = await postersFor(shown.filter(r => !r.cover).map(r => r.wikidata), signal)
+      for (const r of shown) r.cover ||= posters[r.wikidata] ?? ''
+    } catch (error) { if (error.name === 'AbortError') throw error }
+  }
+  return shown
 }
 
 /** Cherche l'affiche d'un titre choisi (quand Wikipédia n'en donne pas). */
 export async function findPoster(info, type) {
   try {
+    if (type === 'film' && info.wikidata) {
+      const url = (await postersFor([info.wikidata]))[info.wikidata]
+      if (url) return url
+    }
     const found = await fromItunes(info.title, type)
     const key = fold(info.title)
     const same = found.filter(r => fold(r.title) === key)

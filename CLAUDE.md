@@ -25,7 +25,7 @@ En ligne : https://lord-charly.github.io/ma-biblio/ (GitHub Pages, branche `main
 | `cloud.js`, `sync.js` | Compte Firebase et synchronisation |
 | `lookup.js`, `translate.js` | Recherche de livres, traduction des titres japonais |
 | `scanner.js` | Scan des codes-barres |
-| `media.js` | Films : Wikipédia FR, affiches iTunes, dates de sortie Wikidata |
+| `media.js` | Films : Wikipédia FR, affiches de Wikipédia en anglais (iTunes en secours), dates de sortie Wikidata |
 | `tv.js` | Séries et épisodes : TVmaze |
 | `sw.js` | Hors ligne et réception des notifications |
 | `firestore.rules` | Copie des règles Firestore |

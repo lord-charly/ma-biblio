@@ -3,7 +3,7 @@ import { link, sync } from './sync.js'
 import { normalizeISBN, findBook, findCover, searchBooks } from './lookup.js'
 import { Camera, readImage, prepare } from './scanner.js'
 import { needsFrench, withFrench } from './translate.js'
-import { searchMedia, findPoster, releaseDate, filmId } from './media.js'
+import { searchMedia, findPoster, releaseDate, filmId, postersFor } from './media.js'
 import { searchShows, loadShow, code } from './tv.js'
 
 const $ = (selector, root = document) => root.querySelector(selector)
@@ -16,7 +16,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '16'
+const VERSION = '17'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -377,14 +377,17 @@ async function refreshFilms() {
   refreshing = true
   let changed = false
   try {
-    for (const film of books.filter(b => b.type === 'film' && !b.read && !refreshed.has(b.id))) {
+    // Films à voir (date de sortie) et films sans affiche.
+    for (const film of books.filter(b => b.type === 'film' && (!b.read || !b.cover) && !refreshed.has(b.id))) {
       refreshed.add(film.id)
       try {
         const wikidata = film.wikidata || await filmId(film.title, film.year)
         if (!wikidata) continue
-        const release = await releaseDate(wikidata)
-        if (wikidata === film.wikidata && release === film.release) continue
-        const updated = { ...film, wikidata, release }
+        const release = film.read ? film.release : await releaseDate(wikidata)
+        const cover = film.cover || (await postersFor([wikidata]))[wikidata] || ''
+        if (wikidata === film.wikidata && release === film.release && cover === film.cover) continue
+        const updated = { ...film, wikidata, release, cover }
+        if (cover !== film.cover) keepCover(cover)
         await commit({ books: [updated] })
         books[books.findIndex(b => b.id === film.id)] = updated
         changed = true
