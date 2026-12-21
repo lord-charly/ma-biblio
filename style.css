@@ -155,3 +155,32 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 #found { max-height: 45vh; overflow-y: auto; margin-bottom: 14px; }
 #found button { width: 100%; display: grid; text-align: left; padding: 10px 4px; border-bottom: 1px solid var(--line); min-height: 48px; }
 #found span { font-size: 14px; color: var(--muted); }
+
+/* Séries TV : épisode suivant et cases à cocher */
+.swipe .tick { flex: none; width: 46px; height: 46px; margin-left: 8px; border-radius: 50%; display: grid; place-items: center; background: var(--fill); color: var(--accent); }
+.swipe .tick svg { width: 24px; height: 24px; stroke-width: 2.5; }
+.row.tv .open { border-bottom: 0; }
+.row.tv .slide { border-bottom: 1px solid var(--line); }
+.hit { grid-template-columns: 40px 1fr; gap: 12px; align-items: center; }
+.hit img, .hit .noimg { width: 40px; aspect-ratio: 1 / 1.45; object-fit: cover; border-radius: 3px; background: var(--fill); }
+.hit > span { display: grid; min-width: 0; }
+.tv-head { padding: 14px 16px; }
+.tv-head > * + * { border-top: 0; }
+.tv-head p { margin: 8px 0 0; }
+.tv-head .primary { width: 100%; margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.tv-head .primary svg { width: 22px; height: 22px; stroke-width: 2.5; }
+.season { border-bottom: 1px solid var(--line); }
+.season summary { display: flex; justify-content: space-between; align-items: center; min-height: 52px; cursor: pointer; list-style: none; font-size: 17px; }
+.season summary::-webkit-details-marker { display: none; }
+.season summary::after { content: '›'; color: var(--muted); font-size: 22px; transition: transform .2s; margin-left: 10px; }
+.season[open] summary::after { transform: rotate(90deg); }
+.season summary .muted { margin-left: auto; font-size: 14px; }
+.season .filebtn { margin: 0 0 6px; }
+.ep { width: 100%; display: flex; align-items: center; gap: 12px; padding: 10px 0; text-align: left; border-top: 1px solid var(--line); }
+.ep .check { flex: none; width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--line); display: grid; place-items: center; color: transparent; }
+.ep .check svg { width: 18px; height: 18px; stroke-width: 3; }
+.ep.on .check { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.ep.on b { color: var(--muted); font-weight: 500; }
+.ep:disabled { opacity: .5; }
+.ep .text b { font-size: 15px; }
+.ep .text span { font-size: 13px; }

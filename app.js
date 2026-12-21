@@ -4,6 +4,7 @@ import { normalizeISBN, findBook, findCover, searchBooks } from './lookup.js'
 import { Camera, readImage, prepare } from './scanner.js'
 import { needsFrench, withFrench } from './translate.js'
 import { searchMedia, findPoster } from './media.js'
+import { searchShows, loadShow, code } from './tv.js'
 
 const $ = (selector, root = document) => root.querySelector(selector)
 const esc = text => String(text ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
@@ -15,7 +16,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '14'
+const VERSION = '15'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -167,6 +168,7 @@ const row = (book, showRead = false) => `<div class="row swipe" data-id="${esc(b
     ${book.authors ? `<span class="muted">${esc(book.authors)}</span>` : ''}
     ${book.borrower ? `<span class="lent">Prêté à ${esc(book.borrower)}</span>` : ''}
     ${showRead ? (book.read ? '<span class="done">Lu</span>' : '<span class="muted">Pas encore lu</span>') : ''}
+    ${book.type === 'film' && book.read && book.seenDate ? `<span class="muted">Vu le ${longDate(book.seenDate)}</span>` : ''}
   </span></button></div>
 </div>`
 
@@ -235,7 +237,7 @@ const views = {
   },
 
   films: () => mediaView('Mes films', 'film'),
-  tv: () => mediaView('Mes séries TV', 'tv'),
+  tv: () => { setTimeout(refreshShows, 300); return mediaView('Mes séries TV', 'tv') },
 
   backup() {
     const last = localStorage.getItem('sauvegarde')
@@ -248,9 +250,128 @@ const views = {
     <p>${user ? 'En plus du compte, vous pouvez garder une copie dans un fichier.' : "Sans compte, vos livres sont uniquement sur ce téléphone. Gardez une copie dans l'app Fichiers ou par e-mail."}</p>
     <div class="stackv"><button class="primary" data-act="export" ${books.length ? '' : 'disabled'}>Sauvegarder ma bibliothèque (${books.length})</button>
     <label class="filebtn">Restaurer une sauvegarde<input type="file" id="import" accept=".json,application/json"></label>
+    ${stats()}
     <p class="muted">Dernière sauvegarde : ${last ? longDate(last) : 'jamais'}</p>
     <p class="muted">Version ${VERSION} de l'app</p></div>`
   },
+}
+
+// ---------- Films et séries : où on en est ----------
+
+const FILM_GROUPS = [['todo', 'À voir', (a, b) => b.added - a.added], ['seen', 'Vus', (a, b) => compare(b.seenDate, a.seenDate) || b.added - a.added]]
+const TV_GROUPS = [
+  ['watching', 'À regarder', (a, b) => b.lastSeen - a.lastSeen],
+  ['todo', 'À commencer', (a, b) => b.added - a.added],
+  ['uptodate', 'À jour', (a, b) => compare(a.upcoming || '9999', b.upcoming || '9999')],
+  ['done', 'Terminées', (a, b) => b.lastSeen - a.lastSeen],
+]
+/** watching : commencée, des épisodes restent ; uptodate : tout est vu mais la série continue. */
+function tvState(item) {
+  if (!item.tvmaze) return item.read ? 'done' : 'todo'
+  if (item.nextKey) return item.seen.length ? 'watching' : 'todo'
+  return item.ended && item.aired ? 'done' : 'uptodate'
+}
+const meter = (n, total) => `<span class="progress" role="img" aria-label="${n} sur ${total}"><i style="width:${total ? Math.round(100 * Math.min(n, total) / total) : 0}%"></i></span>`
+const dayMonth = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'long' })
+const tvNews = item => item.upcoming ? `${item.upcomingLabel ? `${item.upcomingLabel} le ` : 'Prochain épisode le '}${dayMonth(item.upcoming)}`
+  : item.ended ? 'Série terminée' : "En attente d'une nouvelle saison"
+function tvLines(item) {
+  if (!item.tvmaze) return seriesLine(item) ? `<span>${esc(seriesLine(item))}</span>` : ''
+  const state = tvState(item)
+  const count = `<span class="muted">${item.seen.length} / ${plural(item.aired, 'épisode')} vu${item.seen.length > 1 ? 's' : ''}</span>`
+  if (state === 'watching' || state === 'todo') return `<span>${esc(item.nextLabel)}</span>${meter(item.seen.length, item.aired)}${count}`
+  if (state === 'uptodate') return `<span class="done">${esc(tvNews(item))}</span>${count}`
+  return `<span class="muted">${plural(item.seen.length, 'épisode')} vu${item.seen.length > 1 ? 's' : ''}</span>`
+}
+const tvRow = item => {
+  const next = item.tvmaze && item.nextKey
+  return `<div class="row swipe tv" data-id="${esc(item.id)}">
+  <div class="behind" aria-hidden="true"><span class="del">Supprimer</span><span class="mark">${next ? 'Épisode vu' : item.tvmaze ? '' : item.read ? 'Non vu' : 'Vu'}</span></div>
+  <div class="slide"><button class="open" data-act="book" data-id="${esc(item.id)}">${cover(item)}<span class="text">
+    <b>${esc(item.title)}</b>${tvLines(item)}
+  </span></button>${next ? `<button class="tick" data-act="next-ep" data-id="${esc(item.id)}" aria-label="Marquer ${esc(item.nextLabel.split(' · ')[0])} comme vu">${icon('check')}</button>` : ''}</div>
+</div>`
+}
+
+// TVmaze : copie des séries ouvertes pendant cette session.
+const shows = new Map()
+async function getShow(id, fresh = false) {
+  if (fresh || !shows.has(id)) shows.set(id, await loadShow(id))
+  return shows.get(id)
+}
+/** Résumé enregistré avec la série, pour afficher la liste sans Internet. */
+function summarize(item, show) {
+  const now = today()
+  const aired = show.episodes.filter(e => e.airdate && e.airdate <= now)
+  const seen = new Set(item.seen)
+  const next = aired.find(e => !seen.has(e.key))
+  const coming = show.episodes.find(e => e.airdate > now)
+  return { ...item, aired: aired.length, ended: show.ended,
+    nextKey: next?.key ?? '', nextLabel: next ? `${code(next)}${next.name ? ` · ${next.name}` : ''}` : '',
+    upcoming: coming?.airdate ?? '', upcomingLabel: coming ? code(coming) : '', read: Boolean(show.ended && aired.length && !next) }
+}
+const SUMMARY = ['aired', 'ended', 'nextKey', 'nextLabel', 'upcoming', 'upcomingLabel', 'read']
+const changedSummary = (a, b) => SUMMARY.some(key => a[key] !== b[key])
+
+/** Coche (ou décoche) des épisodes, puis enregistre. */
+async function setEpisodes(item, keys, on) {
+  const show = await getShow(item.tvmaze)
+  const seen = new Set(item.seen)
+  for (const key of keys) on ? seen.add(key) : seen.delete(key)
+  const order = new Map(show.episodes.map((e, i) => [e.key, i]))
+  const updated = summarize({ ...item, seen: [...seen].sort((a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9)), lastSeen: on ? Date.now() : item.lastSeen }, show)
+  await saveBook(updated)
+  return updated
+}
+async function markNext(item) {
+  try {
+    const show = await getShow(item.tvmaze)
+    const fresh = summarize(item, show)
+    if (!fresh.nextKey) { await saveBook(fresh); return toast('Vous êtes à jour sur cette série.') }
+    const label = fresh.nextLabel.split(' · ')[0]
+    await setEpisodes(fresh, [fresh.nextKey], true)
+    toast(`${label} vu`)
+  } catch (error) {
+    console.warn(error)
+    toast("Les épisodes n'ont pas pu être chargés. Vérifiez la connexion.")
+  }
+}
+
+// Mise à jour des séries (nouveaux épisodes, dates) une fois par ouverture de l'app.
+const refreshed = new Set()
+let refreshing = false
+async function refreshShows() {
+  if (refreshing || !navigator.onLine) return
+  refreshing = true
+  let changed = false
+  try {
+    for (const item of books.filter(b => b.type === 'tv' && !refreshed.has(b.id))) {
+      refreshed.add(item.id)
+      try {
+        let current = item
+        if (!current.tvmaze) {
+          // Série ajoutée avant le suivi des épisodes : on la relie si le titre correspond exactement.
+          const match = (await searchShows(current.title)).find(s => fold(s.title) === fold(current.title))
+          if (!match) continue
+          current = { ...current, tvmaze: match.tvmaze, cover: current.cover || match.cover, authors: current.authors || match.authors, year: current.year || match.year }
+        }
+        const updated = summarize(current, await getShow(current.tvmaze, true))
+        if (updated.tvmaze !== item.tvmaze || updated.cover !== item.cover || changedSummary(updated, item)) {
+          await commit({ books: [updated] })
+          books[books.findIndex(b => b.id === item.id)] = updated
+          changed = true
+        }
+      } catch (error) { console.warn(error) }
+    }
+  } finally { refreshing = false }
+  if (changed && tab === 'tv' && !$('#search')?.value && document.activeElement?.id !== 'search') $('#results').innerHTML = results()
+}
+
+function stats() {
+  const films = books.filter(b => b.type === 'film' && b.read).length
+  const tvs = books.filter(b => b.type === 'tv')
+  const episodes = tvs.reduce((n, b) => n + b.seen.length, 0)
+  return films || episodes ? `<p class="muted">Vous avez vu ${plural(films, 'film')} et ${plural(episodes, 'épisode')} de ${plural(tvs.filter(b => b.seen.length || b.read).length, 'série')}.</p>` : ''
 }
 
 function results() {
@@ -261,8 +382,15 @@ function results() {
   const found = visibleBooks()
   const filtering = search || (tab === 'library' && Object.values(filters).some(Boolean))
   if (!found.length) return '<div class="empty"><b>Aucun résultat</b><p>Rien ne correspond à cette recherche ou à ces filtres.</p><button class="secondary" data-act="clear">Tout afficher</button></div>'
-  return `<div class="count"><span>${plural(found.length, WORDS[type].one)}</span>${filtering ? '<button class="filebtn" data-act="clear">Tout afficher</button>' : ''}</div>${
-    layout === 'mosaique' ? `<div class="mosaic">${found.map(tile).join('')}</div>` : found.map(b => row(b)).join('')}`
+  const head = `<div class="count"><span>${plural(found.length, WORDS[type].one)}</span>${filtering ? '<button class="filebtn" data-act="clear">Tout afficher</button>' : ''}</div>`
+  const list = items => layout === 'mosaique' ? `<div class="mosaic">${items.map(tile).join('')}</div>` : items.map(type === 'tv' ? tvRow : b => row(b)).join('')
+  if (!type) return head + list(found)
+  const groups = type === 'tv' ? TV_GROUPS : FILM_GROUPS
+  return head + groups.map(([key, title, order]) => {
+    const own = found.filter(b => (type === 'tv' ? tvState(b) : b.read ? 'seen' : 'todo') === key)
+    if (order) own.sort(order)
+    return own.length ? `<section><h2>${title} <span class="muted">${own.length}</span></h2>${list(own)}</section>` : ''
+  }).join('')
 }
 
 function render() {
@@ -321,7 +449,9 @@ const ask = (title, text, action, danger = true) => openSheet($('#top-sheet'), `
 const option = (value, label, current) => `<option value="${esc(value)}" ${value === current ? 'selected' : ''}>${esc(label)}</option>`
 
 const blankBook = () => ({ id: newId(), title: '', authors: '', series: '', volume: '', publisher: '', year: '', isbn: '', notes: '',
-  cover: '', read: false, rubrique: '', borrower: '', loanDate: '', type: '', added: Date.now() })
+  cover: '', read: false, rubrique: '', borrower: '', loanDate: '', type: '', added: Date.now(),
+  // Films : date de visionnage. Séries : épisodes vus et résumé tiré de TVmaze.
+  seenDate: '', tvmaze: '', seen: [], aired: 0, nextKey: '', nextLabel: '', upcoming: '', upcomingLabel: '', ended: false, lastSeen: 0 })
 
 function bookForm(book, { isNew, message, coverTask } = {}) {
   let coverUrl = book.cover
@@ -438,14 +568,17 @@ function setupFinder(form, setCover) {
 function mediaForm(item, { isNew } = {}) {
   const tv = item.type === 'tv'
   let coverUrl = item.cover
+  let link = item.tvmaze
+  let ended = item.ended
   const input = (name, label, extra = '') => `<label>${label}<input name="${name}" value="${esc(item[name])}" autocomplete="off" ${extra}></label>`
   return openSheet($('#sheet'), `<form>${bar(isNew ? (tv ? 'Nouvelle série' : 'Nouveau film') : 'Modifier', isNew ? 'Ajouter' : 'Enregistrer')}
     ${isNew ? `<div class="finder"><input type="search" id="find-text" placeholder="Titre ${tv ? 'de la série' : 'du film'}" aria-label="Chercher par titre" autocomplete="off" enterkeyhint="search"><button type="button" class="secondary" id="find-go">Chercher</button></div><div id="found" role="status"></div>` : ''}
     <div class="fields"><div class="cover-edit"><span id="cover-preview" style="--w:76px"></span><label class="filebtn"><span></span><input type="file" accept="image/*" id="cover-file"></label></div>
     ${input('title', 'Titre', 'required')}
-    ${input('authors', tv ? 'Créateurs, séparés par une virgule' : 'Réalisateur')}
-    <label class="toggle">J'ai vu ${tv ? 'cette série' : 'ce film'}<input type="checkbox" name="read" ${item.read ? 'checked' : ''}></label>
-    ${tv ? `<div class="two">${input('volume', 'Saison', 'inputmode="numeric"')}${input('year', 'Année', 'inputmode="numeric"')}</div>` : input('year', 'Année', 'inputmode="numeric"')}
+    ${input('authors', tv ? 'Chaîne' : 'Réalisateur')}
+    ${tv ? `<p class="muted" id="tv-hint">${link ? 'Vous cocherez les épisodes vus sur la fiche de la série.' : 'Choisissez la série dans la recherche pour suivre ses épisodes.'}</p>`
+      : `<label class="toggle">J'ai vu ce film<input type="checkbox" name="read" ${item.read ? 'checked' : ''}></label>`}
+    ${input('year', 'Année', 'inputmode="numeric"')}
     <label>Notes<textarea name="notes" rows="3">${esc(item.notes)}</textarea></label></div></form>`,
   close => {
     const form = $('#sheet form')
@@ -469,14 +602,15 @@ function mediaForm(item, { isNew } = {}) {
         field.blur()
         box.innerHTML = '<p class="muted">Recherche…</p>'
         let found
-        try { found = await searchMedia(text, item.type) } catch (error) {
+        try { found = await (tv ? searchShows(text) : searchMedia(text, 'film')) } catch (error) {
           console.warn(error)
           if (current === run) box.innerHTML = "<p>La recherche n'a pas répondu. Vérifiez la connexion et réessayez.</p>"
           return
         }
         if (current !== run) return
-        box.innerHTML = found.length ? found.map((info, index) => `<button type="button" data-index="${index}"><b>${esc(info.title)}</b>
-          <span>${esc([info.year, info.authors.join(', ')].filter(Boolean).join(' · '))}</span></button>`).join('')
+        const owned = new Set(books.filter(b => b.tvmaze).map(b => b.tvmaze))
+        box.innerHTML = found.length ? found.map((info, index) => `<button type="button" data-index="${index}" class="hit">${info.cover ? `<img src="${esc(info.cover)}" alt="" loading="lazy">` : '<span class="noimg"></span>'}<span><b>${esc(info.title)}</b>
+          <span>${esc([info.year, tv ? info.authors : info.authors.join(', '), owned.has(info.tvmaze) && 'déjà dans vos séries'].filter(Boolean).join(' · '))}</span></span></button>`).join('')
           : `<p>Aucun${tv ? 'e série trouvée' : ' film trouvé'}. Vérifiez l'orthographe, ou remplissez la fiche à la main.</p>`
         box.onclick = async event => {
           const info = found[event.target.closest('button')?.dataset.index]
@@ -484,12 +618,13 @@ function mediaForm(item, { isNew } = {}) {
           const choice = ++run
           form.elements.title.value = info.title
           form.elements.year.value = info.year
-          form.elements.authors.value = info.authors.join(', ')
+          form.elements.authors.value = tv ? info.authors : info.authors.join(', ')
+          if (tv) { link = info.tvmaze; ended = info.ended; $('#tv-hint').textContent = 'Vous cocherez les épisodes vus sur la fiche de la série.' }
           box.innerHTML = ''
           coverUrl = info.cover
           preview()
-          if (!info.cover) {
-            const url = await findPoster(info, item.type)
+          if (!tv && !info.cover) {
+            const url = await findPoster(info, 'film')
             if (url && choice === run && form.isConnected && !coverUrl) { coverUrl = url; preview() }
           }
         }
@@ -499,12 +634,114 @@ function mediaForm(item, { isNew } = {}) {
     }
     form.onsubmit = event => {
       event.preventDefault()
-      const result = { ...item, cover: coverUrl, read: form.read.checked }
-      for (const name of ['title', 'authors', 'year', 'notes', ...(tv ? ['volume'] : [])]) result[name] = form.elements[name].value.trim()
+      const result = { ...item, cover: coverUrl, tvmaze: link, ended }
+      if (!tv) {
+        result.read = form.read.checked
+        result.seenDate = result.read ? item.seenDate || today() : ''
+      }
+      for (const name of ['title', 'authors', 'year', 'notes']) result[name] = form.elements[name].value.trim()
       if (!result.title) return toast(`Donnez un titre ${tv ? 'à la série' : 'au film'}.`)
+      if (tv && link && books.some(b => b.id !== item.id && b.tvmaze === link)) return toast('Cette série est déjà dans vos séries.')
       close(result)
     }
   })
+}
+
+/** Fiche d'une série suivie : saisons et épisodes à cocher. */
+async function showTv(id) {
+  for (;;) {
+    let item = books.find(b => b.id === id)
+    if (!item) return
+    let show = shows.get(item.tvmaze)
+    const head = () => `<div class="hero">${cover(item)}<b>${esc(item.title)}</b><span class="muted">${esc([item.authors, item.year].filter(Boolean).join(' · '))}</span></div>
+      <div class="box tv-head">${meter(item.seen.length, item.aired)}
+        <p><b>${item.seen.length} / ${plural(item.aired, 'épisode')} vu${item.seen.length > 1 ? 's' : ''}</b></p>
+        ${item.nextKey ? `<button class="primary" data-do="next">${icon('check')} ${esc(item.nextLabel.split(' · ')[0])} vu</button><p class="muted">À voir ensuite : ${esc(item.nextLabel)}</p>`
+          : `<p class="done">${esc(item.aired ? (item.ended ? 'Vous avez tout vu.' : `Vous êtes à jour. ${tvNews(item)}.`) : tvNews(item))}</p>`}</div>`
+    const seasons = () => {
+      if (!show) return '<p class="muted">Chargement des épisodes…</p>'
+      const now = today()
+      const seen = new Set(item.seen)
+      const bySeason = Map.groupBy ? Map.groupBy(show.episodes, e => e.season) : show.episodes.reduce((m, e) => m.set(e.season, [...(m.get(e.season) ?? []), e]), new Map())
+      const current = show.episodes.find(e => e.key === item.nextKey)?.season
+      return [...bySeason].map(([season, list]) => {
+        const aired = list.filter(e => e.airdate && e.airdate <= now)
+        const done = aired.filter(e => seen.has(e.key)).length
+        return `<details class="season" ${season === current ? 'open' : ''}><summary><b>Saison ${season}</b><span class="muted">${done} / ${aired.length}${aired.length < list.length ? ` · ${list.length - aired.length} à venir` : ''}</span></summary>
+          ${aired.length ? `<button class="filebtn" data-season="${season}">${done === aired.length ? 'Tout décocher' : 'Tout marquer comme vu'}</button>` : ''}
+          ${list.map(e => {
+            const future = !e.airdate || e.airdate > now
+            return `<button class="ep ${seen.has(e.key) ? 'on' : ''}" data-ep="${e.key}" ${future ? 'disabled' : ''}><span class="check">${icon('check')}</span>
+              <span class="text"><b>${e.number}. ${esc(e.name)}</b><span class="muted">${e.airdate ? (future ? `Le ${dayMonth(e.airdate)}` : longDate(e.airdate)) : 'Date inconnue'}</span></span></button>`
+          }).join('')}</details>`
+      }).join('') || '<p class="muted">Aucun épisode annoncé pour le moment.</p>'
+    }
+    const action = await openSheet($('#sheet'), `<div class="bar"><button data-close>Fermer</button><button data-do="edit">Modifier</button></div>
+      <div id="tv-head">${head()}</div><h2>Épisodes</h2><div id="seasons">${seasons()}</div>
+      ${item.notes ? `<div class="box"><p class="notes">${esc(item.notes)}</p></div>` : ''}
+      <div class="box"><button class="line danger" data-do="delete">Supprimer cette série</button></div>`,
+    close => {
+      const sheet = $('#sheet')
+      const redraw = () => {
+        const open = [...sheet.querySelectorAll('details[open] [data-season]')].map(b => b.dataset.season)
+        $('#tv-head').innerHTML = head()
+        $('#seasons').innerHTML = seasons()
+        for (const season of open) sheet.querySelector(`[data-season="${season}"]`)?.closest('details').setAttribute('open', '')
+      }
+      let busy = false
+      const update = async (keys, on) => {
+        if (busy) return
+        busy = true
+        try { item = await setEpisodes(item, keys, on) } catch (error) {
+          console.warn(error)
+          toast("L'enregistrement a échoué.")
+        } finally { busy = false }
+        redraw()
+      }
+      getShow(item.tvmaze, !refreshed.has(item.id)).then(async loaded => {
+        refreshed.add(item.id)
+        show = loaded
+        const fresh = summarize(item, show)
+        if (changedSummary(fresh, item)) { item = fresh; await saveBook(item) }
+        if (sheet.open) redraw()
+      }).catch(error => {
+        console.warn(error)
+        if (sheet.open) $('#seasons').innerHTML = "<p>Les épisodes n'ont pas pu être chargés. Vérifiez la connexion, puis rouvrez la série.</p>"
+      })
+      sheet.querySelectorAll('[data-do]:not([data-do=next])').forEach(button => { button.onclick = () => close(button.dataset.do) })
+      sheet.onclick = async event => {
+        if (event.target.closest('[data-close]')) return close()
+        const next = event.target.closest('[data-do=next]')
+        const ep = event.target.closest('[data-ep]')
+        const season = event.target.closest('[data-season]')
+        if (next && item.nextKey) {
+          const label = item.nextLabel.split(' · ')[0]
+          await update([item.nextKey], true)
+          toast(`${label} vu`)
+        } else if (ep && show) {
+          const key = ep.dataset.ep
+          const on = !item.seen.includes(key)
+          let keys = [key]
+          if (on) {
+            // Comme dans les applis de suivi : on propose de cocher aussi les épisodes précédents.
+            const now = today()
+            const index = show.episodes.findIndex(e => e.key === key)
+            const before = show.episodes.slice(0, index).filter(e => e.airdate && e.airdate <= now && !item.seen.includes(e.key))
+            if (before.length && await ask(`Marquer aussi ${before.length > 1 ? `les ${before.length} épisodes précédents` : "l'épisode précédent"} comme vu${before.length > 1 ? 's' : ''} ?`, '', 'Oui, tout cocher', false))
+              keys = [...before.map(e => e.key), key]
+          }
+          await update(keys, on)
+        } else if (season && show) {
+          const now = today()
+          const aired = show.episodes.filter(e => String(e.season) === season.dataset.season && e.airdate && e.airdate <= now).map(e => e.key)
+          await update(aired, !aired.every(key => item.seen.includes(key)))
+        }
+      }
+    })
+    if (action === 'edit') await editBook(books.find(b => b.id === id))
+    else if (action === 'delete') { if (await removeBook(books.find(b => b.id === id))) return }
+    else return
+  }
 }
 
 async function shrinkImage(file) {
@@ -530,6 +767,7 @@ async function editBook(book, options = {}) {
   }
   if (result.cover !== book.cover) dropCover(book.cover)
   if (result.cover && (options.isNew || result.cover !== book.cover)) keepCover(result.cover)
+  if (options.isNew && result.type === 'tv' && result.tvmaze) showTv(result.id)
   return true
 }
 
@@ -620,7 +858,8 @@ const endSwipe = async event => {
   if (dx > 0) {
     if (!await removeBook(book)) slide.style.transform = ''
   } else {
-    await saveBook({ ...book, read: !book.read })
+    if (book.type === 'tv' && book.tvmaze) return markNext(book)
+    await saveBook({ ...book, read: !book.read, seenDate: book.type === 'film' && !book.read ? today() : book.seenDate })
     toast(book.read ? `Marqué comme non ${words(book).read}` : `Marqué comme ${words(book).read}`)
   }
 }
@@ -838,7 +1077,9 @@ function cleanBook(b) {
   if (!/^(https:|data:image\/)/.test(book.cover)) book.cover = ''
   if (!(book.type in WORDS)) book.type = ''
   if (!/^\d{4}-\d{2}-\d{2}$/.test(book.loanDate)) book.loanDate = book.borrower ? today() : ''
-  return { ...book, read: b.read === true, added: Number(b.added) || Date.now() }
+  return { ...book, read: b.read === true, added: Number(b.added) || Date.now(),
+    seen: Array.isArray(b.seen) ? [...new Set(b.seen.filter(k => typeof k === 'string'))] : [],
+    aired: Number(b.aired) || 0, ended: b.ended === true, lastSeen: Number(b.lastSeen) || 0 }
 }
 const cleanRubrique = r => ({ id: String(r.id), name: String(r.name), color: r.color in COLORS ? r.color : 'teal', order: Number(r.order) || 0 })
 
@@ -1064,7 +1305,8 @@ const actions = {
   scan: openScanner,
   add: () => TYPES[tab] ? editBook({ ...blankBook(), type: TYPES[tab] }, { isNew: true }) : editBook({ ...blankBook(), rubrique: rubriques.some(r => r.id === filters.rubrique) ? filters.rubrique : '' }, { isNew: true }),
   filters: editFilters,
-  book: showBook,
+  book: id => books.find(b => b.id === id)?.tvmaze ? showTv(id) : showBook(id),
+  'next-ep': id => markNext(books.find(b => b.id === id)),
   read: id => { const book = books.find(b => b.id === id); return saveBook({ ...book, read: !book.read }) },
   returned: id => giveBack(books.find(b => b.id === id)),
   chip: id => { filters.rubrique = id; render() },
