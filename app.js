@@ -3,23 +3,36 @@ import { link, sync } from './sync.js'
 import { normalizeISBN, findBook, findCover, searchBooks } from './lookup.js'
 import { Camera, readImage, prepare } from './scanner.js'
 import { needsFrench, withFrench } from './translate.js'
+import { searchMedia, findPoster } from './media.js'
 
 const $ = (selector, root = document) => root.querySelector(selector)
 const esc = text => String(text ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 const compare = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' }).compare
 const fold = text => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
+const cap = text => text[0].toUpperCase() + text.slice(1)
 const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`
 const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '13'
+const VERSION = '14'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
 let books = []
 let rubriques = []
 let tab = 'library'
+let lastTab = 'library'
+// Les films et les séries TV sont rangés avec les livres, marqués par leur type.
+const TYPES = { films: 'film', tv: 'tv' }
+const typeOf = book => book.type || ''
+const isBook = book => !book.type
+const WORDS = {
+  '': { one: 'livre', the: 'le livre', this: 'ce livre', read: 'lu', reading: 'lecture' },
+  film: { one: 'film', the: 'le film', this: 'ce film', read: 'vu', reading: 'visionnage' },
+  tv: { one: 'série', the: 'la série', this: 'cette série', read: 'vu', reading: 'visionnage' },
+}
+const words = book => WORDS[typeOf(book)]
 const noFilters = () => ({ rubrique: '', read: '', loan: '', author: '' })
 let filters = noFilters()
 let search = ''
@@ -32,7 +45,7 @@ const colorOf = book => rubriqueOf(book)?.color ?? 'gray'
 const authorsOf = book => book.authors.split(',').map(a => a.trim()).filter(Boolean)
 const sameSeries = (series, exceptId) => {
   const key = fold(series ?? '').trim()
-  return key ? books.filter(b => b.id !== exceptId && fold(b.series).trim() === key) : []
+  return key ? books.filter(b => isBook(b) && b.id !== exceptId && fold(b.series).trim() === key) : []
 }
 /** « 1 à 3, 9, 10 » : les tomes possédés, en regroupant ceux qui se suivent. */
 function volumeList(list) {
@@ -58,7 +71,9 @@ function seriesInfo(series, exceptId) {
   if (!own.length) return ''
   return `Vous avez déjà ${plural(own.length, 'tome')} de ${own[0].series} : ${volumesText(own)}.`
 }
-const seriesLine = book => [book.series, book.volume && `tome ${book.volume}`].filter(Boolean).join(' · ')
+const seriesLine = book => book.type === 'film' ? book.year
+  : book.type === 'tv' ? [book.volume && `saison ${book.volume}`, book.year].filter(Boolean).join(' · ')
+  : [book.series, book.volume && `tome ${book.volume}`].filter(Boolean).join(' · ')
 
 async function saveBook(book) {
   await commit({ books: [book] })
@@ -95,7 +110,7 @@ const byVolume = (a, b) => !a.volume.trim() - !b.volume.trim() || compare(a.volu
 /** Les séries de la bibliothèque, avec où on en est de la lecture. */
 function collections() {
   const groups = new Map()
-  for (const book of books) {
+  for (const book of books.filter(isBook)) {
     const key = fold(book.series ?? '').trim()
     if (key) groups.set(key, [...(groups.get(key) ?? []), book])
   }
@@ -145,7 +160,7 @@ const tile = book => `<button class="book-tile" data-act="book" data-id="${esc(b
 
 // Glisser à droite : supprimer. Glisser à gauche : marquer comme lu (ou non lu).
 const row = (book, showRead = false) => `<div class="row swipe" data-id="${esc(book.id)}">
-  <div class="behind" aria-hidden="true"><span class="del">Supprimer</span><span class="mark">${book.read ? 'Non lu' : 'Lu'}</span></div>
+  <div class="behind" aria-hidden="true"><span class="del">Supprimer</span><span class="mark">${book.read ? `Non ${words(book).read}` : cap(words(book).read)}</span></div>
   <div class="slide"><button class="open" data-act="book" data-id="${esc(book.id)}">${cover(book)}<span class="text">
     <b>${esc(book.title)}</b>
     ${seriesLine(book) ? `<span>${esc(seriesLine(book))}</span>` : ''}
@@ -156,15 +171,19 @@ const row = (book, showRead = false) => `<div class="row swipe" data-id="${esc(b
 </div>`
 
 function visibleBooks() {
-  const words = fold(search).split(/\s+/).filter(Boolean)
+  const terms = fold(search).split(/\s+/).filter(Boolean)
+  const type = TYPES[tab] ?? ''
+  const own = tab === 'library'
   const found = books.filter(book => {
+    if (typeOf(book) !== type) return false
+    if (!own) return terms.every(word => fold([book.title, book.authors, book.volume, book.year, book.borrower, book.notes].join(' ')).includes(word))
     if (filters.rubrique && (rubriqueOf(book)?.id ?? 'none') !== filters.rubrique) return false
     if (filters.read && book.read !== (filters.read === 'yes')) return false
     if (filters.loan && Boolean(book.borrower) !== (filters.loan === 'yes')) return false
     if (filters.author && !authorsOf(book).includes(filters.author)) return false
     const text = fold([book.title, book.authors, book.series, book.volume, book.publisher, book.year, book.isbn,
       book.borrower, book.notes, rubriqueOf(book)?.name].join(' '))
-    return words.every(word => text.includes(word))
+    return terms.every(word => text.includes(word))
   })
   const surname = book => authorsOf(book)[0]?.split(' ').at(-1) ?? '\uffff'
   const bySeries = (a, b) => compare(a.series || a.title, b.series || b.title) || compare(a.volume, b.volume) || compare(a.title, b.title)
@@ -176,20 +195,28 @@ function visibleBooks() {
   }[sort])
 }
 
+const accountButton = () => `<button class="icon" data-act="account" aria-label="Compte">${icon('person')}</button>`
+const searchBox = placeholder => `<div class="searchbox"><input type="search" id="search" placeholder="${placeholder}" aria-label="Rechercher" value="${esc(search)}" autocomplete="off" autocorrect="off" enterkeyhint="search">
+      <button type="button" class="erase" data-act="erase" aria-label="Effacer la recherche" ${search ? '' : 'hidden'}>${icon('x')}</button></div>`
+const layoutButton = () => `<button class="icon" data-act="layout" aria-label="${layout === 'liste' ? 'Afficher en mosaïque' : 'Afficher en liste'}">${icon(layout === 'liste' ? 'grid' : 'list')}</button>`
+const mediaView = (title, type) => `<div class="top">${accountButton()}<h1>${title}</h1>${layoutButton()}
+    <button class="icon" data-act="add" aria-label="Ajouter ${type === 'film' ? 'un film' : 'une série'}">${icon('plus')}</button></div>
+    ${searchBox(type === 'film' ? 'Titre, réalisateur, année…' : 'Titre, saison, année…')}
+    <div id="results">${results()}</div>`
+
 const needsInstall = () => /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone
 
 const views = {
   library() {
-    const unsorted = books.some(b => !rubriqueOf(b))
+    const unsorted = books.some(b => isBook(b) && !rubriqueOf(b))
     const chips = [['', 'Tout'], ...rubriques.map(r => [r.id, r.name]), ...(unsorted ? [['none', 'Sans rubrique']] : [])]
     const filtering = filters.read || filters.loan || filters.author
     return `${needsInstall() ? `<p class="notice"><b>Installez d'abord l'app :</b> dans Safari, touchez Partager puis « Sur l'écran d'accueil », et ouvrez-la depuis sa nouvelle icône. Les livres ajoutés ici, dans Safari, ne s'y retrouveront pas.</p>` : ''}
-    <div class="top"><h1>Ma bibliothèque</h1>
-      <button class="icon" data-act="layout" aria-label="${layout === 'liste' ? 'Afficher en mosaïque' : 'Afficher en liste'}">${icon(layout === 'liste' ? 'grid' : 'list')}</button>
+    <div class="top">${accountButton()}<h1>Mes livres</h1>
+      ${layoutButton()}
       <button class="icon" data-act="add" aria-label="Ajouter un livre à la main">${icon('plus')}</button>
       <button class="icon ${filtering ? 'on' : ''}" data-act="filters" aria-label="Filtrer et trier">${icon('filter')}</button></div>
-    <div class="searchbox"><input type="search" id="search" placeholder="Titre, auteur, série, éditeur…" aria-label="Rechercher" value="${esc(search)}" autocomplete="off" autocorrect="off" enterkeyhint="search">
-      <button type="button" class="erase" data-act="erase" aria-label="Effacer la recherche" ${search ? '' : 'hidden'}>${icon('x')}</button></div>
+    ${searchBox('Titre, auteur, série, éditeur…')}
     <div class="chips">${chips.map(([id, name]) => `<button class="chip" data-act="chip" data-id="${esc(id)}" aria-pressed="${filters.rubrique === id}">${esc(name)}</button>`).join('')}</div>
     <div id="results">${results()}</div>`
   },
@@ -199,36 +226,27 @@ const views = {
     const open = all.find(c => c.key === openSeries)
     if (open) return seriesPage(open)
     openSeries = ''
-    if (!all.length) return `<div class="top"><h1>Collections</h1></div><div class="empty"><b>Aucune collection</b><p>Indiquez la série dans la fiche d'un livre (bouton Modifier). Ses tomes apparaîtront ici, avec où vous en êtes de la lecture.</p></div>`
+    if (!all.length) return `<div class="top">${accountButton()}<h1>Collections</h1></div><div class="empty"><b>Aucune collection</b><p>Indiquez la série dans la fiche d'un livre (bouton Modifier). Ses tomes apparaîtront ici, avec où vous en êtes de la lecture.</p></div>`
     const groups = [['En cours de lecture', c => c.read > 0 && c.read < c.list.length], ['À commencer', c => c.read === 0], ['Terminées', c => c.read === c.list.length]]
-    return `<div class="top"><h1>Collections</h1></div>${groups.map(([title, test]) => {
+    return `<div class="top">${accountButton()}<h1>Collections</h1></div>${groups.map(([title, test]) => {
       const own = all.filter(test)
       return own.length ? `<section><h2>${title} <span class="muted">${own.length}</span></h2>${own.map(serieRow).join('')}</section>` : ''
     }).join('')}`
   },
 
-  loans() {
-    const people = Map.groupBy
-      ? Map.groupBy(books.filter(b => b.borrower), b => b.borrower)
-      : books.filter(b => b.borrower).reduce((map, b) => map.set(b.borrower, [...(map.get(b.borrower) ?? []), b]), new Map())
-    const sorted = [...people].sort(([a], [b]) => compare(a, b))
-    return `<div class="top"><h1>Prêts</h1></div>${sorted.map(([name, own]) => `<section><h2>${esc(name)}</h2>${
-      own.sort((a, b) => compare(a.loanDate, b.loanDate)).map(b => `<div class="row"><button class="open" data-act="book" data-id="${esc(b.id)}">${cover(b)}<span class="text"><b>${esc(b.title)}</b>
-        ${seriesLine(b) ? `<span>${esc(seriesLine(b))}</span>` : ''}<span class="muted wrap">Depuis le ${longDate(b.loanDate)}</span></span></button>
-        <button class="secondary" data-act="returned" data-id="${esc(b.id)}" aria-label="${esc(b.title)} est rendu">Rendu</button></div>`).join('')}</section>`).join('')
-      || '<div class="empty"><b>Aucun livre prêté</b><p>Ouvrez un livre puis touchez « Prêter ce livre ». Il apparaîtra ici, classé par personne.</p></div>'}`
-  },
+  films: () => mediaView('Mes films', 'film'),
+  tv: () => mediaView('Mes séries TV', 'tv'),
 
   backup() {
     const last = localStorage.getItem('sauvegarde')
-    return `<div class="top"><h1>Compte</h1></div>
+    return `<div class="top"><button class="back" data-act="back">‹ Retour</button></div><h1>Compte</h1>
     <div id="account">${accountBox()}</div>
     <h2>Rubriques</h2>
-    <div class="box">${rubriques.map(r => `<button class="line" data-act="edit-rubrique" data-id="${esc(r.id)}"><span class="rub" style="--c:var(--${r.color})">${esc(r.name)}</span><span class="muted">${plural(books.filter(b => b.rubrique === r.id).length, 'livre')}</span></button>`).join('')}
+    <div class="box">${rubriques.map(r => `<button class="line" data-act="edit-rubrique" data-id="${esc(r.id)}"><span class="rub" style="--c:var(--${r.color})">${esc(r.name)}</span><span class="muted">${plural(books.filter(b => isBook(b) && b.rubrique === r.id).length, 'livre')}</span></button>`).join('')}
       <button class="line" data-act="new-rubrique">Nouvelle rubrique</button></div>
     <h2>Fichier de sauvegarde</h2>
     <p>${user ? 'En plus du compte, vous pouvez garder une copie dans un fichier.' : "Sans compte, vos livres sont uniquement sur ce téléphone. Gardez une copie dans l'app Fichiers ou par e-mail."}</p>
-    <div class="stackv"><button class="primary" data-act="export" ${books.length ? '' : 'disabled'}>Sauvegarder mes ${plural(books.length, 'livre')}</button>
+    <div class="stackv"><button class="primary" data-act="export" ${books.length ? '' : 'disabled'}>Sauvegarder ma bibliothèque (${books.length})</button>
     <label class="filebtn">Restaurer une sauvegarde<input type="file" id="import" accept=".json,application/json"></label>
     <p class="muted">Dernière sauvegarde : ${last ? longDate(last) : 'jamais'}</p>
     <p class="muted">Version ${VERSION} de l'app</p></div>`
@@ -236,11 +254,14 @@ const views = {
 }
 
 function results() {
-  if (!books.length) return '<div class="empty"><b>Votre bibliothèque est vide</b><p>Scannez le code-barres au dos d\'un livre pour l\'ajouter.</p><button class="primary" data-act="scan">Scanner un livre</button></div>'
+  const type = TYPES[tab] ?? ''
+  if (!books.some(b => typeOf(b) === type)) return type
+    ? `<div class="empty"><b>Aucun${type === 'tv' ? 'e série' : ' film'} pour l'instant</b><p>Touchez + en haut pour chercher ${type === 'tv' ? 'une série par son titre' : 'un film par son titre'}. L'affiche est ajoutée quand elle est trouvée.</p><button class="primary" data-act="add">Ajouter ${type === 'tv' ? 'une série' : 'un film'}</button></div>`
+    : '<div class="empty"><b>Votre bibliothèque est vide</b><p>Scannez le code-barres au dos d\'un livre pour l\'ajouter.</p><button class="primary" data-act="scan">Scanner un livre</button></div>'
   const found = visibleBooks()
-  const filtering = search || Object.values(filters).some(Boolean)
-  if (!found.length) return '<div class="empty"><b>Aucun résultat</b><p>Aucun livre ne correspond à cette recherche ou à ces filtres.</p><button class="secondary" data-act="clear">Tout afficher</button></div>'
-  return `<div class="count"><span>${plural(found.length, 'livre')}</span>${filtering ? '<button class="filebtn" data-act="clear">Tout afficher</button>' : ''}</div>${
+  const filtering = search || (tab === 'library' && Object.values(filters).some(Boolean))
+  if (!found.length) return '<div class="empty"><b>Aucun résultat</b><p>Rien ne correspond à cette recherche ou à ces filtres.</p><button class="secondary" data-act="clear">Tout afficher</button></div>'
+  return `<div class="count"><span>${plural(found.length, WORDS[type].one)}</span>${filtering ? '<button class="filebtn" data-act="clear">Tout afficher</button>' : ''}</div>${
     layout === 'mosaique' ? `<div class="mosaic">${found.map(tile).join('')}</div>` : found.map(b => row(b)).join('')}`
 }
 
@@ -249,7 +270,7 @@ function render() {
   $('#view').innerHTML = views[tab]()
   if ($('.chips')) $('.chips').scrollLeft = chipsScroll
   document.querySelectorAll('[data-tab]').forEach(button => {
-    if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page')
+    if (button.dataset.tab === (tab === 'backup' ? lastTab : tab)) button.setAttribute('aria-current', 'page')
     else button.removeAttribute('aria-current')
   })
 }
@@ -300,7 +321,7 @@ const ask = (title, text, action, danger = true) => openSheet($('#top-sheet'), `
 const option = (value, label, current) => `<option value="${esc(value)}" ${value === current ? 'selected' : ''}>${esc(label)}</option>`
 
 const blankBook = () => ({ id: newId(), title: '', authors: '', series: '', volume: '', publisher: '', year: '', isbn: '', notes: '',
-  cover: '', read: false, rubrique: '', borrower: '', loanDate: '', added: Date.now() })
+  cover: '', read: false, rubrique: '', borrower: '', loanDate: '', type: '', added: Date.now() })
 
 function bookForm(book, { isNew, message, coverTask } = {}) {
   let coverUrl = book.cover
@@ -413,6 +434,79 @@ function setupFinder(form, setCover) {
   input.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); go() } }
 }
 
+/** Fiche d'un film ou d'une série TV, avec recherche par titre. */
+function mediaForm(item, { isNew } = {}) {
+  const tv = item.type === 'tv'
+  let coverUrl = item.cover
+  const input = (name, label, extra = '') => `<label>${label}<input name="${name}" value="${esc(item[name])}" autocomplete="off" ${extra}></label>`
+  return openSheet($('#sheet'), `<form>${bar(isNew ? (tv ? 'Nouvelle série' : 'Nouveau film') : 'Modifier', isNew ? 'Ajouter' : 'Enregistrer')}
+    ${isNew ? `<div class="finder"><input type="search" id="find-text" placeholder="Titre ${tv ? 'de la série' : 'du film'}" aria-label="Chercher par titre" autocomplete="off" enterkeyhint="search"><button type="button" class="secondary" id="find-go">Chercher</button></div><div id="found" role="status"></div>` : ''}
+    <div class="fields"><div class="cover-edit"><span id="cover-preview" style="--w:76px"></span><label class="filebtn"><span></span><input type="file" accept="image/*" id="cover-file"></label></div>
+    ${input('title', 'Titre', 'required')}
+    ${input('authors', tv ? 'Créateurs, séparés par une virgule' : 'Réalisateur')}
+    <label class="toggle">J'ai vu ${tv ? 'cette série' : 'ce film'}<input type="checkbox" name="read" ${item.read ? 'checked' : ''}></label>
+    ${tv ? `<div class="two">${input('volume', 'Saison', 'inputmode="numeric"')}${input('year', 'Année', 'inputmode="numeric"')}</div>` : input('year', 'Année', 'inputmode="numeric"')}
+    <label>Notes<textarea name="notes" rows="3">${esc(item.notes)}</textarea></label></div></form>`,
+  close => {
+    const form = $('#sheet form')
+    const preview = () => {
+      $('#cover-preview').innerHTML = cover({ title: form.elements.title.value, cover: coverUrl }, tv ? 'purple' : 'blue')
+      $('.filebtn span', form).textContent = coverUrl ? "Changer l'affiche" : 'Ajouter une affiche'
+    }
+    preview()
+    form.elements.title.onchange = preview
+    $('#cover-file').onchange = async event => {
+      try { coverUrl = await shrinkImage(event.target.files[0]); preview() } catch { toast("Cette image n'a pas pu être lue.") }
+    }
+    if (isNew) {
+      const box = $('#found')
+      const field = $('#find-text')
+      let run = 0
+      const go = async () => {
+        const text = field.value.trim()
+        if (text.length < 2) return
+        const current = ++run
+        field.blur()
+        box.innerHTML = '<p class="muted">Recherche…</p>'
+        let found
+        try { found = await searchMedia(text, item.type) } catch (error) {
+          console.warn(error)
+          if (current === run) box.innerHTML = "<p>La recherche n'a pas répondu. Vérifiez la connexion et réessayez.</p>"
+          return
+        }
+        if (current !== run) return
+        box.innerHTML = found.length ? found.map((info, index) => `<button type="button" data-index="${index}"><b>${esc(info.title)}</b>
+          <span>${esc([info.year, info.authors.join(', ')].filter(Boolean).join(' · '))}</span></button>`).join('')
+          : `<p>Aucun${tv ? 'e série trouvée' : ' film trouvé'}. Vérifiez l'orthographe, ou remplissez la fiche à la main.</p>`
+        box.onclick = async event => {
+          const info = found[event.target.closest('button')?.dataset.index]
+          if (!info) return
+          const choice = ++run
+          form.elements.title.value = info.title
+          form.elements.year.value = info.year
+          form.elements.authors.value = info.authors.join(', ')
+          box.innerHTML = ''
+          coverUrl = info.cover
+          preview()
+          if (!info.cover) {
+            const url = await findPoster(info, item.type)
+            if (url && choice === run && form.isConnected && !coverUrl) { coverUrl = url; preview() }
+          }
+        }
+      }
+      $('#find-go').onclick = go
+      field.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); go() } }
+    }
+    form.onsubmit = event => {
+      event.preventDefault()
+      const result = { ...item, cover: coverUrl, read: form.read.checked }
+      for (const name of ['title', 'authors', 'year', 'notes', ...(tv ? ['volume'] : [])]) result[name] = form.elements[name].value.trim()
+      if (!result.title) return toast(`Donnez un titre ${tv ? 'à la série' : 'au film'}.`)
+      close(result)
+    }
+  })
+}
+
 async function shrinkImage(file) {
   const url = URL.createObjectURL(file)
   try {
@@ -427,7 +521,7 @@ async function shrinkImage(file) {
 }
 
 async function editBook(book, options = {}) {
-  const result = await bookForm(book, options)
+  const result = await (book.type ? mediaForm : bookForm)(book, options)
   if (!result) return false
   await saveBook(result)
   if (options.isNew && result.series) {
@@ -447,12 +541,12 @@ async function showBook(id) {
     const action = await openSheet($('#sheet'), `<div class="bar"><button data-close>Fermer</button><button data-do="edit">Modifier</button></div>
       <div class="hero">${cover(book)}<b>${esc(book.title)}</b>${seriesLine(book) ? `<span>${esc(seriesLine(book))}</span>` : ''}<span class="muted">${esc(book.authors)}</span>
         ${sameSeries(book.series).length > 1 ? `<button class="filebtn" data-do="series">${esc(plural(sameSeries(book.series).length, 'tome'))} de cette série : ${esc(volumesText(sameSeries(book.series)))}</button>` : ''}</div>
-      <div class="box"><label class="toggle">J'ai lu ce livre<input type="checkbox" ${book.read ? 'checked' : ''}></label>
+      <div class="box"><label class="toggle">J'ai ${words(book).read} ${words(book).this}<input type="checkbox" ${book.read ? 'checked' : ''}></label>
       ${book.borrower ? `<div class="line"><span class="lent">Prêté à ${esc(book.borrower)}</span><span class="muted">depuis le ${longDate(book.loanDate)}</span></div><button class="line" data-do="return">Marquer comme rendu</button>`
-        : '<button class="line" data-do="lend">Prêter ce livre</button>'}</div>
-      <div class="box">${line('Rubrique', rubriqueOf(book)?.name ?? 'Sans rubrique')}${line('Éditeur', book.publisher)}${line('Année', book.year)}${line('ISBN', book.isbn)}</div>
+        : `<button class="line" data-do="lend">Prêter ${words(book).this}</button>`}</div>
+      ${isBook(book) || book.year ? `<div class="box">${isBook(book) ? line('Rubrique', rubriqueOf(book)?.name ?? 'Sans rubrique') : ''}${line('Éditeur', book.publisher)}${line('Année', book.year)}${line('ISBN', book.isbn)}</div>` : ''}
       ${book.notes ? `<div class="box"><p class="notes">${esc(book.notes)}</p></div>` : ''}
-      <div class="box"><button class="line danger" data-do="delete">Supprimer de ma bibliothèque</button></div>`,
+      <div class="box"><button class="line danger" data-do="delete">Supprimer ${words(book).this}</button></div>`,
     close => {
       $('#sheet [type=checkbox]').onchange = event => saveBook({ ...books.find(b => b.id === id), read: event.target.checked })
       document.querySelectorAll('#sheet [data-do]').forEach(button => { button.onclick = () => close(button.dataset.do) })
@@ -475,7 +569,7 @@ async function showBook(id) {
 }
 
 async function removeBook(book) {
-  if (!await ask(`Supprimer « ${book.title} » ?`, 'Le livre sera retiré de votre bibliothèque.', 'Supprimer')) return false
+  if (!await ask(`Supprimer « ${book.title} » ?`, `${cap(words(book).the)} sera retiré${book.type === 'tv' ? 'e' : ''} de votre bibliothèque.`, 'Supprimer')) return false
   await commit({ deleteBooks: [book.id] })
   books = books.filter(b => b.id !== book.id)
   dropCover(book.cover)
@@ -527,7 +621,7 @@ const endSwipe = async event => {
     if (!await removeBook(book)) slide.style.transform = ''
   } else {
     await saveBook({ ...book, read: !book.read })
-    toast(book.read ? 'Marqué comme non lu' : 'Marqué comme lu')
+    toast(book.read ? `Marqué comme non ${words(book).read}` : `Marqué comme ${words(book).read}`)
   }
 }
 document.addEventListener('pointerup', endSwipe)
@@ -591,7 +685,7 @@ async function editRubrique(rubrique) {
 }
 
 async function editFilters() {
-  const authors = [...new Set(books.flatMap(authorsOf))].sort(compare)
+  const authors = [...new Set(books.filter(isBook).flatMap(authorsOf))].sort(compare)
   const result = await openSheet($('#sheet'), `<form>${bar('Filtrer et trier', 'Appliquer')}<div class="fields">
     <label>Lecture<select name="read">${option('', 'Tous', filters.read)}${option('yes', 'Lus', filters.read)}${option('no', 'Non lus', filters.read)}</select></label>
     <label>Prêt<select name="loan">${option('', 'Tous', filters.loan)}${option('yes', 'Prêtés', filters.loan)}${option('no', 'Chez moi', filters.loan)}</select></label>
@@ -742,6 +836,7 @@ function cleanBook(b) {
   const book = blankBook()
   for (const key of Object.keys(book)) if (typeof book[key] === 'string') book[key] = typeof b[key] === 'string' ? b[key] : ''
   if (!/^(https:|data:image\/)/.test(book.cover)) book.cover = ''
+  if (!(book.type in WORDS)) book.type = ''
   if (!/^\d{4}-\d{2}-\d{2}$/.test(book.loanDate)) book.loanDate = book.borrower ? today() : ''
   return { ...book, read: b.read === true, added: Number(b.added) || Date.now() }
 }
@@ -967,7 +1062,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) runS
 
 const actions = {
   scan: openScanner,
-  add: () => editBook({ ...blankBook(), rubrique: rubriques.some(r => r.id === filters.rubrique) ? filters.rubrique : '' }, { isNew: true }),
+  add: () => TYPES[tab] ? editBook({ ...blankBook(), type: TYPES[tab] }, { isNew: true }) : editBook({ ...blankBook(), rubrique: rubriques.some(r => r.id === filters.rubrique) ? filters.rubrique : '' }, { isNew: true }),
   filters: editFilters,
   book: showBook,
   read: id => { const book = books.find(b => b.id === id); return saveBook({ ...book, read: !book.read }) },
@@ -981,6 +1076,8 @@ const actions = {
     $('.erase').hidden = true
     $('#results').innerHTML = results()
   },
+  account: () => { if (tab !== 'backup') lastTab = tab; tab = 'backup'; render(); scrollTo(0, 0) },
+  back: () => { tab = lastTab; render(); scrollTo(0, 0) },
   serie: key => { openSeries = key; render(); scrollTo(0, 0) },
   'new-rubrique': () => editRubrique(),
   'edit-rubrique': id => editRubrique(rubriques.find(r => r.id === id)),
@@ -994,7 +1091,7 @@ const actions = {
 document.addEventListener('click', event => {
   const button = event.target.closest('[data-act], [data-tab]')
   if (!button) return
-  if (button.dataset.tab) { tab = button.dataset.tab; openSeries = ''; render(); scrollTo(0, 0) }
+  if (button.dataset.tab) { if (tab !== button.dataset.tab) search = ''; tab = lastTab = button.dataset.tab; openSeries = ''; render(); scrollTo(0, 0) }
   else actions[button.dataset.act](button.dataset.id)
 })
 document.addEventListener('input', event => {
