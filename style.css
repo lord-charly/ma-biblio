@@ -186,6 +186,6 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .ep .text span { font-size: 13px; }
 
 /* Tome d'une série pas encore acheté */
-.missing .cover { opacity: .4; }
+.missing .cover { opacity: .5; }
 .missing b { color: var(--muted); }
 .want { color: var(--orange); font-weight: 600; }

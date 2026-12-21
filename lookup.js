@@ -132,6 +132,20 @@ export async function searchBooks(text) {
     || compare(a.series || a.title, b.series || b.title) || compare(a.volume, b.volume))
 }
 
+/** Un tome précis d'une série au catalogue de la BnF, de préférence chez le même éditeur, ou null. */
+export async function findVolume(series, volume, publisher = '') {
+  const clean = text => text.replace(/["\\]/g, ' ').trim()
+  const key = text => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  const house = clean(publisher).split(/\s+/)[0]
+  const query = `bib.title all "${clean(series)}" and bib.anywhere all "${volume}"`
+  const pick = records => records.find(r => r.isbn && key(r.series) === key(series) && parseInt(r.volume, 10) === +volume && r.ark) ?? null
+  if (house) {
+    const found = pick(await searchBnF(`${query} and bib.publisher all "${house}"`, 30, 20000))
+    if (found) return found
+  }
+  return pick(await searchBnF(query, 30, 20000))
+}
+
 async function fromOpenLibrary(isbn) {
   const found = await (await get(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`)).json()
   const book = Object.values(found)[0]

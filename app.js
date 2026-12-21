@@ -1,6 +1,6 @@
 import { loadAll, write, getAccount, countPending, forgetAccount } from './store.js'
 import { link, sync } from './sync.js'
-import { normalizeISBN, findBook, findCover, searchBooks } from './lookup.js'
+import { normalizeISBN, findBook, findCover, searchBooks, findVolume } from './lookup.js'
 import { Camera, readImage, prepare } from './scanner.js'
 import { needsFrench, withFrench } from './translate.js'
 import { searchMedia, findPoster, releaseDate, filmId, postersFor } from './media.js'
@@ -16,7 +16,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '19'
+const VERSION = '20'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -154,9 +154,37 @@ function bookList(found) {
   }
   return layout === 'mosaique' ? `<div class="mosaic">${items.join('')}</div>` : items.join('')
 }
+// Tomes pas achetés : titre et couverture trouvés au catalogue de la BnF, gardés sur le téléphone.
+const missingInfo = (() => { try { return JSON.parse(localStorage.getItem('tomes-manquants')) ?? {} } catch { return {} } })()
+const looking = new Set()
+async function findMissing(c) {
+  const stale = info => !info || (!info.cover && Date.now() - info.at > 7 * 864e5)
+  const wanted = c.missing.filter(n => stale(missingInfo[`${c.key}|${n}`])).slice(0, 30)
+  if (!wanted.length || looking.has(c.key) || !navigator.onLine) return
+  looking.add(c.key)
+  const publisher = c.list.find(b => b.publisher)?.publisher ?? ''
+  try {
+    // Trois tomes à la fois, pour ne pas surcharger le catalogue.
+    for (let i = 0; i < wanted.length; i += 3) {
+      await Promise.all(wanted.slice(i, i + 3).map(async n => {
+        try {
+          const found = await findVolume(c.name, n, publisher)
+          const url = found ? await findCover(found.isbn, found.ark) : ''
+          missingInfo[`${c.key}|${n}`] = { at: Date.now(), cover: url, title: found?.title ?? '', isbn: found?.isbn ?? '', publisher: found?.publisher ?? '', year: found?.year ?? '' }
+        } catch (error) { console.warn(error) }
+      }))
+      try { localStorage.setItem('tomes-manquants', JSON.stringify(missingInfo)) } catch { /* plein : sans gravité */ }
+      if (tab === 'library' && openSeries === c.key && !$('dialog[open]')) render()
+    }
+  } finally { looking.delete(c.key) }
+}
 /** Un tome de la série qui n'est pas dans la bibliothèque : le toucher l'ajoute. */
-const missingRow = (c, n) => `<div class="row missing"><button class="open" data-act="buy" data-id="${esc(c.key)}|${n}">${cover({ title: `${c.name} ${n}` }, 'gray')}<span class="text">
-  <b>Tome ${n}</b><span class="muted">${esc(c.name)}</span><span class="want">Pas acheté</span></span></button></div>`
+function missingRow(c, n) {
+  const info = missingInfo[`${c.key}|${n}`]
+  const title = info?.title && fold(info.title) !== fold(c.name) ? info.title : ''
+  return `<div class="row missing"><button class="open" data-act="buy" data-id="${esc(c.key)}|${n}">${cover({ title: `${c.name} ${n}`, cover: info?.cover }, 'gray')}<span class="text">
+  <b>Tome ${n}</b><span class="muted">${esc(title || c.name)}</span><span class="want">Pas acheté</span></span></button></div>`
+}
 function seriesPage(c) {
   const unread = c.list.length - c.read
   const at = b => /^\d+$/.test(b.volume.trim()) ? +b.volume.trim() : Infinity
@@ -294,7 +322,7 @@ const needsInstall = () => /iPhone|iPad/.test(navigator.userAgent) && !navigator
 const views = {
   library() {
     const open = openSeries && collections().find(c => c.key === openSeries)
-    if (open) return seriesPage(open)
+    if (open) { setTimeout(() => findMissing(open), 300); return seriesPage(open) }
     openSeries = ''
     const unsorted = books.some(b => isBook(b) && !rubriqueOf(b))
     const chips = [['', 'Tout'], ...rubriquesFor('').map(r => [r.id, r.name]), ...(unsorted ? [['none', 'Sans rubrique']] : [])]
@@ -1098,7 +1126,9 @@ function addMissing(id) {
   const c = collections().find(s => s.key === key)
   if (!c) return
   const model = c.list[0]
-  return editBook({ ...blankBook(), series: c.name, volume: n, authors: model.authors, publisher: model.publisher, rubrique: model.rubrique, seriesTotal: model.seriesTotal }, { isNew: true })
+  const info = missingInfo[id] ?? {}
+  return editBook({ ...blankBook(), series: c.name, volume: n, authors: model.authors, rubrique: model.rubrique, seriesTotal: model.seriesTotal,
+    title: info.title || '', isbn: info.isbn || '', publisher: info.publisher || model.publisher, year: info.year || '', cover: info.cover || '' }, { isNew: true })
 }
 
 async function lend(book) {
