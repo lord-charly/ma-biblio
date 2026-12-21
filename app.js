@@ -13,7 +13,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '11'
+const VERSION = '12'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -103,6 +103,11 @@ document.addEventListener('error', event => {
   coverCache(cache => cache.delete(url))
 }, true)
 
+// Mosaïque : deux grandes couvertures par ligne, le titre dessous.
+let layout = localStorage.getItem('affichage') === 'mosaique' ? 'mosaique' : 'liste'
+const tile = book => `<button class="book-tile" data-act="book" data-id="${esc(book.id)}">${cover(book)}
+  <b>${esc(book.title)}</b>${seriesLine(book) ? `<span class="muted">${esc(seriesLine(book))}</span>` : ''}</button>`
+
 // Glisser à droite : supprimer. Glisser à gauche : marquer comme lu (ou non lu).
 const row = book => `<div class="row swipe" data-id="${esc(book.id)}">
   <div class="behind" aria-hidden="true"><span class="del">Supprimer</span><span class="mark">${book.read ? 'Non lu' : 'Lu'}</span></div>
@@ -144,6 +149,7 @@ const views = {
     const filtering = filters.read || filters.loan || filters.author
     return `${needsInstall() ? `<p class="notice"><b>Installez d'abord l'app :</b> dans Safari, touchez Partager puis « Sur l'écran d'accueil », et ouvrez-la depuis sa nouvelle icône. Les livres ajoutés ici, dans Safari, ne s'y retrouveront pas.</p>` : ''}
     <div class="top"><h1>Ma bibliothèque</h1>
+      <button class="icon" data-act="layout" aria-label="${layout === 'liste' ? 'Afficher en mosaïque' : 'Afficher en liste'}">${icon(layout === 'liste' ? 'grid' : 'list')}</button>
       <button class="icon" data-act="add" aria-label="Ajouter un livre à la main">${icon('plus')}</button>
       <button class="icon ${filtering ? 'on' : ''}" data-act="filters" aria-label="Filtrer et trier">${icon('filter')}</button></div>
     <div class="searchbox"><input type="search" id="search" placeholder="Titre, auteur, série, éditeur…" aria-label="Rechercher" value="${esc(search)}" autocomplete="off" autocorrect="off" enterkeyhint="search">
@@ -196,7 +202,8 @@ function results() {
   const found = visibleBooks()
   const filtering = search || Object.values(filters).some(Boolean)
   if (!found.length) return '<div class="empty"><b>Aucun résultat</b><p>Aucun livre ne correspond à cette recherche ou à ces filtres.</p><button class="secondary" data-act="clear">Tout afficher</button></div>'
-  return `<div class="count"><span>${plural(found.length, 'livre')}</span>${filtering ? '<button class="filebtn" data-act="clear">Tout afficher</button>' : ''}</div>${found.map(row).join('')}`
+  return `<div class="count"><span>${plural(found.length, 'livre')}</span>${filtering ? '<button class="filebtn" data-act="clear">Tout afficher</button>' : ''}</div>${
+    layout === 'mosaique' ? `<div class="mosaic">${found.map(tile).join('')}</div>` : found.map(row).join('')}`
 }
 
 function render() {
@@ -930,6 +937,7 @@ const actions = {
   read: id => { const book = books.find(b => b.id === id); return saveBook({ ...book, read: !book.read }) },
   returned: id => giveBack(books.find(b => b.id === id)),
   chip: id => { filters.rubrique = id; render() },
+  layout: () => { layout = layout === 'liste' ? 'mosaique' : 'liste'; localStorage.setItem('affichage', layout); render() },
   clear: () => { search = ''; filters = noFilters(); render() },
   erase: () => {
     const field = $('#search')
