@@ -31,7 +31,7 @@ En ligne : https://lord-charly.github.io/ma-biblio/ (GitHub Pages, branche `main
 | `firestore.rules` | Copie des règles Firestore |
 | `robot/notify.mjs` | Robot des notifications |
 
-Livres, films et séries sont dans le même stockage ; films et séries ont `type: 'film'` ou `'tv'`.
+Livres, films et séries sont dans le même stockage ; films, séries et objets ont `type: 'film'`, `'tv'` ou `'objet'`. Les rubriques sans `scope` sont celles des livres.
 
 ## Firebase
 
@@ -50,7 +50,10 @@ Livres, films et séries sont dans le même stockage ; films et séries ont `typ
 
 ## Choix déjà faits
 
-- Onglets : Livres, Collections, scan, Films, Séries TV. Compte en haut à gauche. Pas d'onglet Prêts ; les rubriques se gèrent dans Compte.
+- Onglets : Livres, Collections, scan, Films, Séries TV. Compte en haut à gauche. Pas d'onglet Prêts.
+- Livres : une ligne par série (progression, tomes manquants, page de la série) et une ligne par livre seul. Une recherche affiche les livres un par un.
+- Collections : objets (figurines, vinyles…) avec photo, rangés dans des collections créées par l'utilisateur, « Ma collection » / « Je le veux ». Ce sont des éléments `type: 'objet'` ; leur collection est une rubrique `scope: 'objet'`.
+- Séries TV : rubriques à part (`scope: 'tv'`), en pastilles en haut de l'onglet ; toucher la pastille choisie la modifie. Rubriques des livres et des séries TV aussi gérées dans Compte.
 - Livres : glisser à droite supprime, glisser à gauche marque lu ou non lu. Pas de pastille ni de coche dans la liste.
 - Films et séries : suivi inspiré de l'app Bingers, épisode par épisode.
 - Titres japonais affichés « traduction française (original) ».
