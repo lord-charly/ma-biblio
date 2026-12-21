@@ -13,5 +13,14 @@ service cloud.firestore {
         && request.resource.data.kind in ['books', 'rubriques']
         && request.resource.data.updated == request.time;
     }
+    // Abonnements aux notifications : un par appareil, lus par le robot du matin.
+    match /users/{uid}/push/{device} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['endpoint', 'keys', 'created'])
+        && request.resource.data.endpoint is string
+        && request.resource.data.endpoint.matches('https://.*')
+        && request.resource.data['keys'].keys().hasOnly(['p256dh', 'auth']);
+    }
   }
 }

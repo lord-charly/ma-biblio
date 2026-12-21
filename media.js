@@ -23,13 +23,13 @@ async function fromWikipedia(text, type, signal) {
   const hint = type === 'film' ? 'film' : 'série télévisée'
   const pages = []
   for (const query of [text, `${text} ${hint}`]) {
-    const url = 'https://fr.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=15&prop=description&gsrsearch=' + encodeURIComponent(query)
+    const url = 'https://fr.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=15&prop=description|pageprops&ppprop=wikibase_item&gsrsearch=' + encodeURIComponent(query)
     const data = await getJSON(url, signal)
     pages.push(...Object.values(data.query?.pages ?? {}).sort((a, b) => a.index - b.index))
   }
   const seen = new Set()
   return pages.filter(page => IS[type].test(page.description ?? '') && !seen.has(page.pageid) && seen.add(page.pageid))
-    .map(page => ({ title: cleanTitle(page.title), year: yearIn(page.description), authors: peopleIn(page.description), cover: '' }))
+    .map(page => ({ title: cleanTitle(page.title), year: yearIn(page.description), authors: peopleIn(page.description), cover: '', wikidata: page.pageprops?.wikibase_item ?? '' }))
 }
 
 const itunes = (term, extra, signal) => getJSON(`https://itunes.apple.com/search?country=fr&limit=50&${extra}&term=${encodeURIComponent(term)}`, signal)
@@ -80,4 +80,22 @@ export async function findPoster(info, type) {
       ?? (type === 'film' ? found.find(r => fold(r.title).startsWith(key)) : undefined)
     return best?.cover ?? ''
   } catch { return '' }
+}
+
+/** Date de sortie au cinéma (AAAA-MM-JJ) : en France si connue, sinon aux États-Unis, sinon la première. */
+export async function releaseDate(qid) {
+  const data = await getJSON(`https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&origin=*&props=claims&ids=${encodeURIComponent(qid)}`)
+  const claims = Object.values(data.entities ?? {})[0]?.claims?.P577 ?? []
+  // Les dates périmées (reportées, annulées) sont ignorées.
+  const dates = claims.filter(c => c.rank !== 'deprecated').map(c => ({ time: c.mainsnak?.datavalue?.value, places: (c.qualifiers?.P291 ?? []).map(q => q.datavalue?.value?.id) }))
+    .filter(d => d.time?.precision === 11).map(d => ({ date: d.time.time.slice(1, 11), places: d.places }))
+  const pick = dates.find(d => d.places.includes('Q142')) ?? dates.find(d => d.places.includes('Q30')) ?? dates.sort((a, b) => a.date.localeCompare(b.date))[0]
+  return pick?.date ?? ''
+}
+
+/** Retrouve la fiche Wikidata d'un film ajouté sans elle (titre exact, même année si connue). */
+export async function filmId(title, year) {
+  const found = await fromWikipedia(title, 'film')
+  const key = fold(title)
+  return found.find(f => fold(f.title) === key && (!year || !f.year || f.year === String(year)))?.wikidata ?? ''
 }

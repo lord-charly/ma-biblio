@@ -3,7 +3,7 @@
 import { initializeApp } from './vendor/firebase-app.js'
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, onAuthStateChanged, createUserWithEmailAndPassword,
   signInWithEmailAndPassword, signOut as authSignOut, sendPasswordResetEmail, reauthenticateWithCredential, EmailAuthProvider, deleteUser } from './vendor/firebase-auth.js'
-import { getFirestore, collection, doc, getDocs, query, where, orderBy, startAfter, limit, writeBatch, serverTimestamp, Timestamp } from './vendor/firebase-firestore-lite.js'
+import { getFirestore, collection, doc, getDocs, query, where, orderBy, startAfter, limit, writeBatch, serverTimestamp, Timestamp, setDoc, deleteDoc } from './vendor/firebase-firestore-lite.js'
 
 const app = initializeApp({
   apiKey: 'AIzaSyALOm5PI1-lVH7J2wsZzliBVSI6_OfiCR4',
@@ -57,4 +57,14 @@ export async function push(uid, changes) {
   const batch = writeBatch(db)
   for (const { kind, id, data } of changes) batch.set(doc(items(uid), `${kind}_${encodeURIComponent(id)}`), { kind, id, data, updated: serverTimestamp() })
   await batch.commit()
+}
+
+/** Abonnement aux notifications de cet appareil (lu chaque matin par le robot). */
+const pushId = async endpoint => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint)))].slice(0, 16).map(b => b.toString(16).padStart(2, '0')).join('')
+export async function savePush(uid, subscription) {
+  const { endpoint, keys } = subscription.toJSON()
+  await setDoc(doc(db, 'users', uid, 'push', await pushId(endpoint)), { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, created: serverTimestamp() })
+}
+export async function removePush(uid, endpoint) {
+  await deleteDoc(doc(db, 'users', uid, 'push', await pushId(endpoint)))
 }

@@ -3,7 +3,7 @@ import { link, sync } from './sync.js'
 import { normalizeISBN, findBook, findCover, searchBooks } from './lookup.js'
 import { Camera, readImage, prepare } from './scanner.js'
 import { needsFrench, withFrench } from './translate.js'
-import { searchMedia, findPoster } from './media.js'
+import { searchMedia, findPoster, releaseDate, filmId } from './media.js'
 import { searchShows, loadShow, code } from './tv.js'
 
 const $ = (selector, root = document) => root.querySelector(selector)
@@ -16,7 +16,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '15'
+const VERSION = '16'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -169,6 +169,7 @@ const row = (book, showRead = false) => `<div class="row swipe" data-id="${esc(b
     ${book.borrower ? `<span class="lent">Prêté à ${esc(book.borrower)}</span>` : ''}
     ${showRead ? (book.read ? '<span class="done">Lu</span>' : '<span class="muted">Pas encore lu</span>') : ''}
     ${book.type === 'film' && book.read && book.seenDate ? `<span class="muted">Vu le ${longDate(book.seenDate)}</span>` : ''}
+    ${book.type === 'film' && !book.read && book.release > today() ? `<span class="done">Au cinéma le ${longDate(book.release)}</span>` : ''}
   </span></button></div>
 </div>`
 
@@ -236,13 +237,15 @@ const views = {
     }).join('')}`
   },
 
-  films: () => mediaView('Mes films', 'film'),
+  films: () => { setTimeout(refreshFilms, 300); return mediaView('Mes films', 'film') },
   tv: () => { setTimeout(refreshShows, 300); return mediaView('Mes séries TV', 'tv') },
 
   backup() {
     const last = localStorage.getItem('sauvegarde')
     return `<div class="top"><button class="back" data-act="back">‹ Retour</button></div><h1>Compte</h1>
     <div id="account">${accountBox()}</div>
+    <h2>Notifications</h2>
+    ${notificationsBox()}
     <h2>Rubriques</h2>
     <div class="box">${rubriques.map(r => `<button class="line" data-act="edit-rubrique" data-id="${esc(r.id)}"><span class="rub" style="--c:var(--${r.color})">${esc(r.name)}</span><span class="muted">${plural(books.filter(b => isBook(b) && b.rubrique === r.id).length, 'livre')}</span></button>`).join('')}
       <button class="line" data-act="new-rubrique">Nouvelle rubrique</button></div>
@@ -258,13 +261,14 @@ const views = {
 
 // ---------- Films et séries : où on en est ----------
 
-const FILM_GROUPS = [['todo', 'À voir', (a, b) => b.added - a.added], ['seen', 'Vus', (a, b) => compare(b.seenDate, a.seenDate) || b.added - a.added]]
+const FILM_GROUPS = [['soon', 'Bientôt au cinéma', (a, b) => compare(a.release, b.release)], ['todo', 'À voir', (a, b) => b.added - a.added], ['seen', 'Vus', (a, b) => compare(b.seenDate, a.seenDate) || b.added - a.added]]
 const TV_GROUPS = [
   ['watching', 'À regarder', (a, b) => b.lastSeen - a.lastSeen],
   ['todo', 'À commencer', (a, b) => b.added - a.added],
   ['uptodate', 'À jour', (a, b) => compare(a.upcoming || '9999', b.upcoming || '9999')],
   ['done', 'Terminées', (a, b) => b.lastSeen - a.lastSeen],
 ]
+const filmState = film => film.read ? 'seen' : film.release > today() ? 'soon' : 'todo'
 /** watching : commencée, des épisodes restent ; uptodate : tout est vu mais la série continue. */
 function tvState(item) {
   if (!item.tvmaze) return item.read ? 'done' : 'todo'
@@ -367,6 +371,73 @@ async function refreshShows() {
   if (changed && tab === 'tv' && !$('#search')?.value && document.activeElement?.id !== 'search') $('#results').innerHTML = results()
 }
 
+// Dates de sortie des films « À voir », une fois par ouverture de l'app.
+async function refreshFilms() {
+  if (refreshing || !navigator.onLine) return
+  refreshing = true
+  let changed = false
+  try {
+    for (const film of books.filter(b => b.type === 'film' && !b.read && !refreshed.has(b.id))) {
+      refreshed.add(film.id)
+      try {
+        const wikidata = film.wikidata || await filmId(film.title, film.year)
+        if (!wikidata) continue
+        const release = await releaseDate(wikidata)
+        if (wikidata === film.wikidata && release === film.release) continue
+        const updated = { ...film, wikidata, release }
+        await commit({ books: [updated] })
+        books[books.findIndex(b => b.id === film.id)] = updated
+        changed = true
+      } catch (error) { console.warn(error) }
+    }
+  } finally { refreshing = false }
+  if (changed && tab === 'films' && document.activeElement?.id !== 'search') $('#results').innerHTML = results()
+}
+
+// ---------- Notifications ----------
+
+const VAPID_PUBLIC_KEY = 'BCqki92p3nj4_XLQYcuykAiGIC-l61Y1_Tcm7tWsZfueBQZq2Sk3Io-J87myKqVrf9043CbcHnCsXJv_GhTvd7o'
+const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
+const pushOn = () => localStorage.getItem('notifications') === '1' && Notification.permission === 'granted'
+function notificationsBox() {
+  let text, button = ''
+  if (!canPush()) text = needsInstall()
+    ? "Installez d'abord l'app sur l'écran d'accueil (Partager, puis « Sur l'écran d'accueil »), puis ouvrez-la depuis son icône."
+    : "Cet appareil ne peut pas recevoir de notifications. Sur iPhone, il faut iOS 16.4 ou plus récent et l'app installée sur l'écran d'accueil."
+  else if (!user) text = 'Connectez-vous à votre compte (en haut) pour être prévenu des nouveaux épisodes et des sorties au cinéma.'
+  else if (Notification.permission === 'denied') text = "Les notifications sont refusées pour Ma Biblio. Autorisez-les dans Réglages > Notifications > Ma Biblio, puis revenez ici."
+  else if (pushOn()) { text = "Activées sur cet appareil. Chaque matin, vous êtes prévenu d'un nouvel épisode d'une série commencée, ou d'un film de votre liste « À voir » qui sort au cinéma."; button = '<button class="line danger" data-act="push-off">Désactiver les notifications</button>' }
+  else { text = "Soyez prévenu d'un nouvel épisode d'une série commencée, ou d'un film de votre liste « À voir » qui sort au cinéma."; button = '<button class="line" data-act="push-on">Activer les notifications</button>' }
+  return `<div class="box"><p class="notes">${text}</p>${button}</div>`
+}
+const base64Key = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
+async function pushOnAction() {
+  try {
+    if (await Notification.requestPermission() !== 'granted') return render()
+    const registration = await navigator.serviceWorker.ready
+    const subscription = await registration.pushManager.getSubscription()
+      ?? await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64Key(VAPID_PUBLIC_KEY) })
+    await cloud.savePush(user.uid, subscription)
+    localStorage.setItem('notifications', '1')
+    toast('Notifications activées')
+  } catch (error) {
+    console.warn(error)
+    toast("Les notifications n'ont pas pu être activées. Vérifiez la connexion et réessayez.")
+  }
+  render()
+}
+async function pushOffAction(quiet = false) {
+  try {
+    const subscription = await (await navigator.serviceWorker.ready).pushManager.getSubscription()
+    if (subscription) {
+      if (user) await cloud.removePush(user.uid, subscription.endpoint).catch(console.warn)
+      await subscription.unsubscribe()
+    }
+  } catch (error) { console.warn(error) }
+  localStorage.removeItem('notifications')
+  if (!quiet) { toast('Notifications désactivées'); render() }
+}
+
 function stats() {
   const films = books.filter(b => b.type === 'film' && b.read).length
   const tvs = books.filter(b => b.type === 'tv')
@@ -387,7 +458,7 @@ function results() {
   if (!type) return head + list(found)
   const groups = type === 'tv' ? TV_GROUPS : FILM_GROUPS
   return head + groups.map(([key, title, order]) => {
-    const own = found.filter(b => (type === 'tv' ? tvState(b) : b.read ? 'seen' : 'todo') === key)
+    const own = found.filter(b => (type === 'tv' ? tvState(b) : filmState(b)) === key)
     if (order) own.sort(order)
     return own.length ? `<section><h2>${title} <span class="muted">${own.length}</span></h2>${list(own)}</section>` : ''
   }).join('')
@@ -451,7 +522,7 @@ const option = (value, label, current) => `<option value="${esc(value)}" ${value
 const blankBook = () => ({ id: newId(), title: '', authors: '', series: '', volume: '', publisher: '', year: '', isbn: '', notes: '',
   cover: '', read: false, rubrique: '', borrower: '', loanDate: '', type: '', added: Date.now(),
   // Films : date de visionnage. Séries : épisodes vus et résumé tiré de TVmaze.
-  seenDate: '', tvmaze: '', seen: [], aired: 0, nextKey: '', nextLabel: '', upcoming: '', upcomingLabel: '', ended: false, lastSeen: 0 })
+  seenDate: '', wikidata: '', release: '', tvmaze: '', seen: [], aired: 0, nextKey: '', nextLabel: '', upcoming: '', upcomingLabel: '', ended: false, lastSeen: 0 })
 
 function bookForm(book, { isNew, message, coverTask } = {}) {
   let coverUrl = book.cover
@@ -569,6 +640,7 @@ function mediaForm(item, { isNew } = {}) {
   const tv = item.type === 'tv'
   let coverUrl = item.cover
   let link = item.tvmaze
+  let wikidata = item.wikidata
   let ended = item.ended
   const input = (name, label, extra = '') => `<label>${label}<input name="${name}" value="${esc(item[name])}" autocomplete="off" ${extra}></label>`
   return openSheet($('#sheet'), `<form>${bar(isNew ? (tv ? 'Nouvelle série' : 'Nouveau film') : 'Modifier', isNew ? 'Ajouter' : 'Enregistrer')}
@@ -619,6 +691,7 @@ function mediaForm(item, { isNew } = {}) {
           form.elements.title.value = info.title
           form.elements.year.value = info.year
           form.elements.authors.value = tv ? info.authors : info.authors.join(', ')
+          if (!tv) wikidata = info.wikidata ?? ''
           if (tv) { link = info.tvmaze; ended = info.ended; $('#tv-hint').textContent = 'Vous cocherez les épisodes vus sur la fiche de la série.' }
           box.innerHTML = ''
           coverUrl = info.cover
@@ -634,7 +707,7 @@ function mediaForm(item, { isNew } = {}) {
     }
     form.onsubmit = event => {
       event.preventDefault()
-      const result = { ...item, cover: coverUrl, tvmaze: link, ended }
+      const result = { ...item, cover: coverUrl, tvmaze: link, ended, wikidata, release: wikidata === item.wikidata ? item.release : '' }
       if (!tv) {
         result.read = form.read.checked
         result.seenDate = result.read ? item.seenDate || today() : ''
@@ -1270,6 +1343,7 @@ async function leaveAccount() {
   const left = await countPending()
   if (!await ask('Se déconnecter ?', `Vos livres restent sur ce téléphone, mais ne seront plus synchronisés.${left ? ` ${plural(left, 'changement')} ${left > 1 ? 'partiront' : 'partira'} à la prochaine connexion.` : ''}`, 'Se déconnecter', false)) return
   localStorage.removeItem('compte')
+  if (localStorage.getItem('notifications')) await pushOffAction(true)
   await cloud.signOut()
 }
 
@@ -1306,6 +1380,8 @@ const actions = {
   add: () => TYPES[tab] ? editBook({ ...blankBook(), type: TYPES[tab] }, { isNew: true }) : editBook({ ...blankBook(), rubrique: rubriques.some(r => r.id === filters.rubrique) ? filters.rubrique : '' }, { isNew: true }),
   filters: editFilters,
   book: id => books.find(b => b.id === id)?.tvmaze ? showTv(id) : showBook(id),
+  'push-on': pushOnAction,
+  'push-off': () => pushOffAction(),
   'next-ep': id => markNext(books.find(b => b.id === id)),
   read: id => { const book = books.find(b => b.id === id); return saveBook({ ...book, read: !book.read }) },
   returned: id => giveBack(books.find(b => b.id === id)),
@@ -1351,6 +1427,13 @@ async function load() {
   ({ books, rubriques } = await loadAll())
   rubriques.sort((a, b) => a.order - b.order)
 }
+
+const startTab = new URLSearchParams(location.search).get('onglet')
+if (startTab === 'tv' || startTab === 'films') tab = lastTab = startTab
+navigator.serviceWorker?.addEventListener('message', event => {
+  const wanted = event.data?.onglet
+  if ((wanted === 'tv' || wanted === 'films') && !$('dialog[open]')) { tab = lastTab = wanted; search = ''; render(); scrollTo(0, 0) }
+})
 
 try {
   await load()
