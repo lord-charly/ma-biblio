@@ -79,14 +79,16 @@ input[type=search]::-webkit-search-cancel-button { -webkit-appearance: none; dis
 .cover em { position: absolute; inset: 8%; font-style: normal; overflow: hidden; overflow-wrap: anywhere; }
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 12px; }
-.tile { background: var(--card); border-radius: 14px; overflow: hidden; position: relative; border: 1px solid var(--line); }
-.tile .go { width: 100%; text-align: left; display: grid; padding: 12px; gap: 2px; }
-.tile .stack { display: flex; height: 92px; margin-bottom: 8px; align-items: end; }
-.tile .stack .cover + .cover { margin-left: -18px; }
-.tile .stack .none { width: 54px; height: 78px; border-radius: 4px; background: var(--c); opacity: .35; }
-.tile b { font-size: 17px; }
-.tile .edit { width: 100%; min-height: 44px; font-size: 14px; color: var(--accent); padding: 0 12px; text-align: left; border-top: 1px solid var(--line); }
+.serie .open { align-items: center; }
+.progress { display: block; height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; margin: 6px 0 2px; }
+.progress i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.serie .text { flex: 1; }
+.serie-head { margin: 4px 0 8px; }
+.serie-head p { margin: 6px 0 0; }
+.back { min-height: 44px; color: var(--accent); font-size: 17px; margin-left: -4px; }
+.done { color: var(--accent); font-weight: 600; }
+.rub { display: flex; align-items: center; gap: 10px; color: var(--ink); font-weight: 500; }
+.rub::before { content: ''; width: 12px; height: 12px; border-radius: 50%; background: var(--c); }
 
 .empty { text-align: center; padding: 56px 16px; display: grid; gap: 12px; justify-items: center; color: var(--muted); }
 .empty b { color: var(--ink); font-size: 20px; }

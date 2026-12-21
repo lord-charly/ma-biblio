@@ -13,7 +13,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '12'
+const VERSION = '13'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -88,6 +88,41 @@ const keepCover = url => url.startsWith('https:') && coverCache(async cache => {
 })
 const dropCover = url => url && !books.some(b => b.cover === url) && coverCache(cache => cache.delete(url))
 
+// ---------- Collections ----------
+
+let openSeries = ''
+const byVolume = (a, b) => !a.volume.trim() - !b.volume.trim() || compare(a.volume, b.volume) || compare(a.title, b.title)
+/** Les séries de la bibliothèque, avec où on en est de la lecture. */
+function collections() {
+  const groups = new Map()
+  for (const book of books) {
+    const key = fold(book.series ?? '').trim()
+    if (key) groups.set(key, [...(groups.get(key) ?? []), book])
+  }
+  return [...groups].map(([key, list]) => {
+    list.sort(byVolume)
+    const numbers = new Set(list.map(b => b.volume.trim()).filter(v => /^\d+$/.test(v)).map(Number))
+    const max = Math.max(0, ...numbers)
+    const missing = max <= 300 ? Array.from({ length: max }, (_, i) => i + 1).filter(n => !numbers.has(n)) : []
+    return { key, name: list[0].series, list, read: list.filter(b => b.read).length, next: list.find(b => !b.read), missing }
+  }).sort((a, b) => compare(a.name, b.name))
+}
+const volumeName = book => book.volume.trim() ? `tome ${book.volume.trim()}` : book.title
+const progress = c => `<span class="progress" role="img" aria-label="${c.read} lus sur ${c.list.length}"><i style="width:${Math.round(100 * c.read / c.list.length)}%"></i></span>`
+const missingText = c => c.missing.length ? `Il vous manque ${c.missing.length > 1 ? 'les tomes' : 'le tome'} ${volumeList(c.missing.map(n => ({ volume: String(n) })))}` : ''
+const serieRow = c => `<div class="row serie"><button class="open" data-act="serie" data-id="${esc(c.key)}">${cover(c.next ?? c.list.at(-1))}<span class="text">
+  <b>${esc(c.name)}</b>
+  <span>${c.next ? `À lire : ${esc(volumeName(c.next))}` : 'Tout est lu'}</span>
+  ${progress(c)}
+  <span class="muted">${c.read} lu${c.read > 1 ? 's' : ''} sur ${plural(c.list.length, 'tome')}</span>
+</span></button></div>`
+const seriesPage = c => `<div class="top"><button class="back" data-act="serie" data-id="">‹ Collections</button></div>
+  <h1>${esc(c.name)}</h1>
+  <div class="serie-head">${progress(c)}<p><b>${c.read} lu${c.read > 1 ? 's' : ''} sur ${plural(c.list.length, 'tome')}</b>${c.next ? ` · à lire : ${esc(volumeName(c.next))}` : ' · tout est lu'}</p>
+  ${missingText(c) ? `<p class="muted">${esc(missingText(c))}.</p>` : ''}
+  <p class="muted">Glissez un tome vers la gauche pour le marquer comme lu.</p></div>
+  <div id="results">${c.list.map(b => row(b, true)).join('')}</div>`
+
 // ---------- Affichage ----------
 
 const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`
@@ -109,13 +144,14 @@ const tile = book => `<button class="book-tile" data-act="book" data-id="${esc(b
   <b>${esc(book.title)}</b>${seriesLine(book) ? `<span class="muted">${esc(seriesLine(book))}</span>` : ''}</button>`
 
 // Glisser à droite : supprimer. Glisser à gauche : marquer comme lu (ou non lu).
-const row = book => `<div class="row swipe" data-id="${esc(book.id)}">
+const row = (book, showRead = false) => `<div class="row swipe" data-id="${esc(book.id)}">
   <div class="behind" aria-hidden="true"><span class="del">Supprimer</span><span class="mark">${book.read ? 'Non lu' : 'Lu'}</span></div>
   <div class="slide"><button class="open" data-act="book" data-id="${esc(book.id)}">${cover(book)}<span class="text">
     <b>${esc(book.title)}</b>
     ${seriesLine(book) ? `<span>${esc(seriesLine(book))}</span>` : ''}
     ${book.authors ? `<span class="muted">${esc(book.authors)}</span>` : ''}
     ${book.borrower ? `<span class="lent">Prêté à ${esc(book.borrower)}</span>` : ''}
+    ${showRead ? (book.read ? '<span class="done">Lu</span>' : '<span class="muted">Pas encore lu</span>') : ''}
   </span></button></div>
 </div>`
 
@@ -158,18 +194,17 @@ const views = {
     <div id="results">${results()}</div>`
   },
 
-  rubriques() {
-    const tiles = [...rubriques]
-    if (books.some(b => !rubriqueOf(b))) tiles.push({ id: 'none', name: 'Sans rubrique', color: 'gray' })
-    return `<div class="top"><h1>Rubriques</h1><button class="icon" data-act="new-rubrique" aria-label="Nouvelle rubrique">${icon('plus')}</button></div>
-    <div class="tiles">${tiles.map(r => {
-      const own = books.filter(b => (rubriqueOf(b)?.id ?? 'none') === r.id)
-      const stack = [...own].sort((a, b) => Boolean(b.cover) - Boolean(a.cover) || b.added - a.added).slice(0, 3)
-      return `<div class="tile" style="--c:var(--${r.color})"><button class="go" data-act="open-rubrique" data-id="${esc(r.id)}">
-        <span class="stack">${stack.map(b => cover(b)).join('') || '<span class="none"></span>'}</span>
-        <b>${esc(r.name)}</b><span class="muted">${own.length ? `${plural(own.length, 'livre')}, ${plural(own.filter(b => b.read).length, 'lu')}` : 'Aucun livre'}</span>
-      </button>${r.id === 'none' ? '' : `<button class="edit" data-act="edit-rubrique" data-id="${esc(r.id)}" aria-label="Modifier ${esc(r.name)}">Modifier</button>`}</div>`
-    }).join('')}</div>`
+  collections() {
+    const all = collections()
+    const open = all.find(c => c.key === openSeries)
+    if (open) return seriesPage(open)
+    openSeries = ''
+    if (!all.length) return `<div class="top"><h1>Collections</h1></div><div class="empty"><b>Aucune collection</b><p>Indiquez la série dans la fiche d'un livre (bouton Modifier). Ses tomes apparaîtront ici, avec où vous en êtes de la lecture.</p></div>`
+    const groups = [['En cours de lecture', c => c.read > 0 && c.read < c.list.length], ['À commencer', c => c.read === 0], ['Terminées', c => c.read === c.list.length]]
+    return `<div class="top"><h1>Collections</h1></div>${groups.map(([title, test]) => {
+      const own = all.filter(test)
+      return own.length ? `<section><h2>${title} <span class="muted">${own.length}</span></h2>${own.map(serieRow).join('')}</section>` : ''
+    }).join('')}`
   },
 
   loans() {
@@ -188,6 +223,9 @@ const views = {
     const last = localStorage.getItem('sauvegarde')
     return `<div class="top"><h1>Compte</h1></div>
     <div id="account">${accountBox()}</div>
+    <h2>Rubriques</h2>
+    <div class="box">${rubriques.map(r => `<button class="line" data-act="edit-rubrique" data-id="${esc(r.id)}"><span class="rub" style="--c:var(--${r.color})">${esc(r.name)}</span><span class="muted">${plural(books.filter(b => b.rubrique === r.id).length, 'livre')}</span></button>`).join('')}
+      <button class="line" data-act="new-rubrique">Nouvelle rubrique</button></div>
     <h2>Fichier de sauvegarde</h2>
     <p>${user ? 'En plus du compte, vous pouvez garder une copie dans un fichier.' : "Sans compte, vos livres sont uniquement sur ce téléphone. Gardez une copie dans l'app Fichiers ou par e-mail."}</p>
     <div class="stackv"><button class="primary" data-act="export" ${books.length ? '' : 'disabled'}>Sauvegarder mes ${plural(books.length, 'livre')}</button>
@@ -203,7 +241,7 @@ function results() {
   const filtering = search || Object.values(filters).some(Boolean)
   if (!found.length) return '<div class="empty"><b>Aucun résultat</b><p>Aucun livre ne correspond à cette recherche ou à ces filtres.</p><button class="secondary" data-act="clear">Tout afficher</button></div>'
   return `<div class="count"><span>${plural(found.length, 'livre')}</span>${filtering ? '<button class="filebtn" data-act="clear">Tout afficher</button>' : ''}</div>${
-    layout === 'mosaique' ? `<div class="mosaic">${found.map(tile).join('')}</div>` : found.map(row).join('')}`
+    layout === 'mosaique' ? `<div class="mosaic">${found.map(tile).join('')}</div>` : found.map(b => row(b)).join('')}`
 }
 
 function render() {
@@ -422,10 +460,8 @@ async function showBook(id) {
     const current = books.find(b => b.id === id)
     if (action === 'edit') await editBook(current)
     else if (action === 'series') {
-      search = current.series
-      filters = noFilters()
-      sort = 'series'
-      tab = 'library'
+      openSeries = fold(current.series).trim()
+      tab = 'collections'
       render()
       scrollTo(0, 0)
       return
@@ -945,7 +981,7 @@ const actions = {
     $('.erase').hidden = true
     $('#results').innerHTML = results()
   },
-  'open-rubrique': id => { filters = { ...noFilters(), rubrique: id }; search = ''; tab = 'library'; render(); scrollTo(0, 0) },
+  serie: key => { openSeries = key; render(); scrollTo(0, 0) },
   'new-rubrique': () => editRubrique(),
   'edit-rubrique': id => editRubrique(rubriques.find(r => r.id === id)),
   export: exportBackup,
@@ -958,7 +994,7 @@ const actions = {
 document.addEventListener('click', event => {
   const button = event.target.closest('[data-act], [data-tab]')
   if (!button) return
-  if (button.dataset.tab) { tab = button.dataset.tab; render(); scrollTo(0, 0) }
+  if (button.dataset.tab) { tab = button.dataset.tab; openSeries = ''; render(); scrollTo(0, 0) }
   else actions[button.dataset.act](button.dataset.id)
 })
 document.addEventListener('input', event => {
