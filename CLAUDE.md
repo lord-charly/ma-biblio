@@ -51,7 +51,7 @@ Livres, films et séries sont dans le même stockage ; films, séries et objets 
 ## Choix déjà faits
 
 - Onglets : Livres, Collections, scan, Films, Séries TV. Compte en haut à gauche. Pas d'onglet Prêts.
-- Livres : une ligne par série (progression, tomes manquants, page de la série) et une ligne par livre seul. Une recherche affiche les livres un par un.
+- Livres : une ligne par série (progression, tomes manquants, page de la série listant chaque tome : lu, pas encore lu, pas acheté ; nombre de tomes parus facultatif, champ `seriesTotal` copié sur chaque tome) et une ligne par livre seul. Une recherche affiche les livres un par un.
 - Collections : objets (figurines, vinyles…) avec photo, rangés dans des collections créées par l'utilisateur, « Ma collection » / « Je le veux ». Ce sont des éléments `type: 'objet'` ; leur collection est une rubrique `scope: 'objet'`.
 - Séries TV : rubriques à part (`scope: 'tv'`), en pastilles en haut de l'onglet ; toucher la pastille choisie la modifie. Rubriques des livres et des séries TV aussi gérées dans Compte.
 - Livres : glisser à droite supprime, glisser à gauche marque lu ou non lu. Pas de pastille ni de coche dans la liste.

@@ -16,7 +16,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '18'
+const VERSION = '19'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -124,9 +124,11 @@ function collections() {
   return [...groups].map(([key, list]) => {
     list.sort(byVolume)
     const numbers = new Set(list.map(b => b.volume.trim()).filter(v => /^\d+$/.test(v)).map(Number))
-    const max = Math.max(0, ...numbers)
+    // Nombre de tomes parus, s'il a été indiqué sur la page de la série.
+    const total = Math.max(0, ...list.map(b => parseInt(b.seriesTotal, 10) || 0))
+    const max = Math.max(total, ...numbers)
     const missing = max <= 300 ? Array.from({ length: max }, (_, i) => i + 1).filter(n => !numbers.has(n)) : []
-    return { key, name: list[0].series, list, read: list.filter(b => b.read).length, next: list.find(b => !b.read), missing }
+    return { key, name: list[0].series, list, read: list.filter(b => b.read).length, next: list.find(b => !b.read), missing, total }
   }).sort((a, b) => compare(a.name, b.name))
 }
 const volumeName = book => book.volume.trim() ? `tome ${book.volume.trim()}` : book.title
@@ -136,7 +138,7 @@ const serieRow = c => `<div class="row serie"><button class="open" data-act="ser
   <b>${esc(c.name)}</b>
   <span>${c.next ? `À lire : ${esc(volumeName(c.next))}` : 'Tout est lu'}</span>
   ${progress(c)}
-  <span class="muted">${c.read} lu${c.read > 1 ? 's' : ''} sur ${plural(c.list.length, 'tome')}</span>
+  <span class="muted">${c.read} lu${c.read > 1 ? 's' : ''} sur ${plural(c.list.length, 'tome')}${c.missing.length ? ` · ${c.missing.length} pas acheté${c.missing.length > 1 ? 's' : ''}` : ''}</span>
 </span></button></div>`
 const serieTile = c => `<button class="book-tile" data-act="serie" data-id="${esc(c.key)}">${cover(c.next ?? c.list.at(-1))}
   <b>${esc(c.name)}</b><span class="muted">${c.read} lu${c.read > 1 ? 's' : ''} sur ${plural(c.list.length, 'tome')}</span></button>`
@@ -152,12 +154,23 @@ function bookList(found) {
   }
   return layout === 'mosaique' ? `<div class="mosaic">${items.join('')}</div>` : items.join('')
 }
-const seriesPage = c => `<div class="top"><button class="back" data-act="serie" data-id="">‹ Livres</button></div>
+/** Un tome de la série qui n'est pas dans la bibliothèque : le toucher l'ajoute. */
+const missingRow = (c, n) => `<div class="row missing"><button class="open" data-act="buy" data-id="${esc(c.key)}|${n}">${cover({ title: `${c.name} ${n}` }, 'gray')}<span class="text">
+  <b>Tome ${n}</b><span class="muted">${esc(c.name)}</span><span class="want">Pas acheté</span></span></button></div>`
+function seriesPage(c) {
+  const unread = c.list.length - c.read
+  const at = b => /^\d+$/.test(b.volume.trim()) ? +b.volume.trim() : Infinity
+  const lines = [...c.list.map(b => [at(b), row(b, true)]), ...c.missing.map(n => [n, missingRow(c, n)])].sort((x, y) => x[0] - y[0])
+  const count = (n, word) => `<b>${n}</b> ${word}${n > 1 ? 's' : ''}`
+  return `<div class="top"><button class="back" data-act="serie" data-id="">‹ Livres</button></div>
   <h1>${esc(c.name)}</h1>
-  <div class="serie-head">${progress(c)}<p><b>${c.read} lu${c.read > 1 ? 's' : ''} sur ${plural(c.list.length, 'tome')}</b>${c.next ? ` · à lire : ${esc(volumeName(c.next))}` : ' · tout est lu'}</p>
-  ${missingText(c) ? `<p class="muted">${esc(missingText(c))}.</p>` : ''}
-  <p class="muted">Glissez un tome vers la gauche pour le marquer comme lu.</p></div>
-  <div id="results">${c.list.map(b => row(b, true)).join('')}</div>`
+  <div class="serie-head">${progress(c)}
+  <p>${count(c.read, 'lu')} · ${count(unread, 'pas encore lu')} · ${count(c.missing.length, 'pas acheté')}</p>
+  <p class="muted">Vous avez ${plural(c.list.length, 'tome')}${c.total ? ` sur ${c.total} parus` : ''}${c.next ? ` · à lire : ${esc(volumeName(c.next))}` : ''}.</p>
+  <p><button class="filebtn" data-act="series-total" data-id="${esc(c.key)}">${c.total ? `Modifier le nombre de tomes parus (${c.total})` : 'Indiquer le nombre de tomes parus'}</button></p>
+  <p class="muted">Glissez un tome vers la gauche pour le marquer comme lu. Touchez un tome pas acheté pour l'ajouter.</p></div>
+  <div id="results">${lines.map(l => l[1]).join('')}</div>`
+}
 
 // ---------- Affichage ----------
 
@@ -597,7 +610,7 @@ const ask = (title, text, action, danger = true) => openSheet($('#top-sheet'), `
 const option = (value, label, current) => `<option value="${esc(value)}" ${value === current ? 'selected' : ''}>${esc(label)}</option>`
 
 const blankBook = () => ({ id: newId(), title: '', authors: '', series: '', volume: '', publisher: '', year: '', isbn: '', notes: '',
-  cover: '', read: false, rubrique: '', borrower: '', loanDate: '', type: '', added: Date.now(),
+  cover: '', read: false, rubrique: '', borrower: '', loanDate: '', type: '', added: Date.now(), seriesTotal: '',
   // Films : date de visionnage. Séries : épisodes vus et résumé tiré de TVmaze.
   seenDate: '', wikidata: '', release: '', tvmaze: '', seen: [], aired: 0, nextKey: '', nextLabel: '', upcoming: '', upcomingLabel: '', ended: false, lastSeen: 0 })
 
@@ -1055,6 +1068,38 @@ document.addEventListener('pointercancel', endSwipe)
 document.addEventListener('click', event => {
   if (swiped && event.target.closest('#results .swipe')) { event.preventDefault(); event.stopImmediatePropagation() }
 }, true)
+
+/** Nombre de tomes parus d'une série : enregistré sur chacun de ses tomes. */
+async function editSeriesTotal(key) {
+  const c = collections().find(s => s.key === key)
+  if (!c) return
+  const result = await openSheet($('#sheet'), `<form>${bar('Tomes parus', 'Enregistrer')}<div class="fields"><p>${esc(c.name)}</p>
+    <label>Nombre de tomes parus<input name="total" inputmode="numeric" pattern="[0-9]*" value="${c.total || ''}" placeholder="${Math.max(c.list.length, ...c.missing)}" autocomplete="off"></label>
+    <p class="muted">Les tomes que vous n'avez pas apparaîtront comme « pas achetés ». Laissez vide pour ne compter que les trous entre vos tomes.</p></div></form>`,
+  close => {
+    const form = $('#sheet form')
+    form.onsubmit = event => {
+      event.preventDefault()
+      const value = form.total.value.trim()
+      if (value && !(+value >= 1 && +value <= 300)) return toast('Indiquez un nombre entre 1 et 300.')
+      close({ value: value ? String(+value) : '' })
+    }
+  })
+  if (!result) return
+  const updated = c.list.map(b => ({ ...b, seriesTotal: result.value }))
+  await commit({ books: updated })
+  books = books.map(b => updated.find(u => u.id === b.id) ?? b)
+  render()
+}
+
+/** Ajoute un tome pas encore acheté, déjà rempli avec la série et le numéro. */
+function addMissing(id) {
+  const [key, n] = id.split('|')
+  const c = collections().find(s => s.key === key)
+  if (!c) return
+  const model = c.list[0]
+  return editBook({ ...blankBook(), series: c.name, volume: n, authors: model.authors, publisher: model.publisher, rubrique: model.rubrique, seriesTotal: model.seriesTotal }, { isNew: true })
+}
 
 async function lend(book) {
   const names = [...new Set(books.map(b => b.borrower).filter(Boolean))].sort(compare)
@@ -1523,6 +1568,8 @@ const actions = {
   back: () => { tab = lastTab; render(); scrollTo(0, 0) },
   serie: key => { openSeries = key; render(); scrollTo(0, 0) },
   'new-rubrique': () => editRubrique(),
+  'series-total': editSeriesTotal,
+  buy: addMissing,
   'new-tv-rubrique': () => editRubrique(null, 'tv'),
   'new-collection': () => editRubrique(null, 'objet'),
   collection: id => { openCollection = id; search = ''; render(); scrollTo(0, 0) },
