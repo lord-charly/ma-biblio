@@ -1,5 +1,5 @@
 // Changer ce numéro (et VERSION dans app.js) à chaque modification pour que les téléphones se mettent à jour.
-const VERSION = 'app-v22'
+const VERSION = 'app-v23'
 const COVERS = 'couvertures'
 const FILES = ['./', 'style.css', 'app.js', 'lookup.js', 'translate.js', 'media.js', 'tv.js', 'store.js', 'scanner.js', 'sync.js', 'cloud.js', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'vendor/zxing-reader.js', 'vendor/zxing_reader.wasm',

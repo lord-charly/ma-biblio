@@ -189,3 +189,4 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .missing .cover { opacity: .5; }
 .missing b { color: var(--muted); }
 .want { color: var(--orange); font-weight: 600; }
+h2 .more { font: inherit; color: inherit; padding: 4px 0; }

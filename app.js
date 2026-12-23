@@ -16,7 +16,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '22'
+const VERSION = '23'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -240,6 +240,7 @@ const row = (book, showRead = false) => `<div class="row swipe" data-id="${esc(b
     ${book.authors ? `<span class="muted">${esc(book.authors)}</span>` : ''}
     ${book.borrower ? `<span class="lent">Prêté à ${esc(book.borrower)}</span>` : ''}
     ${book.type === 'objet' && search ? `<span class="muted">${esc(rubriqueOf(book)?.name ?? 'Sans rubrique')}${book.read ? '' : ' · je le veux'}</span>` : ''}
+    ${book.type === 'objet' && !search && !openCollection && !book.read ? '<span class="muted">Je le veux</span>' : ''}
     ${showRead ? (book.read ? '<span class="done">Lu</span>' : '<span class="muted">Pas encore lu</span>') : ''}
     ${book.type === 'film' && book.read && book.seenDate ? `<span class="muted">Vu le ${longDate(book.seenDate)}</span>` : ''}
     ${book.type === 'film' && !book.read && book.release > today() ? `<span class="done">Au cinéma le ${longDate(book.release)}</span>` : ''}
@@ -282,13 +283,12 @@ const mediaView = (title, type) => `<div class="top">${accountButton()}<h1>${tit
     ${rubriqueChips(type, chosen[type])}
     <div id="results">${results()}</div>`
 /** Rubriques d'un onglet : toucher la rubrique déjà choisie permet de la modifier. */
-const newRubriqueChip = scope => `<button class="chip" data-act="new-rubrique" data-id="${scope}">+ Rubrique</button>`
 function rubriqueChips(scope, selected) {
   const own = rubriquesFor(scope)
   const loose = own.length && books.some(b => typeOf(b) === scope && !rubriqueOf(b))
   const chips = [['', 'Tout'], ...own.map(r => [r.id, r.name]), ...(loose ? [['none', 'Sans rubrique']] : [])]
   return `<div class="chips">${chips.map(([id, name]) => `<button class="chip" data-act="chip" data-id="${esc(id)}" aria-pressed="${selected === id}">${esc(name)}</button>`).join('')}
-    ${newRubriqueChip(scope)}</div>`
+    <button class="chip" data-act="new-rubrique" data-id="${scope}">+ Rubrique</button></div>`
 }
 
 // ---------- Collections d'objets ----------
@@ -296,13 +296,6 @@ function rubriqueChips(scope, selected) {
 const objets = () => books.filter(b => b.type === 'objet')
 const byTitle = (a, b) => compare(a.title, b.title)
 const objectList = list => layout === 'mosaique' ? `<div class="mosaic">${list.map(tile).join('')}</div>` : list.map(b => row(b)).join('')
-function collectionRow(set) {
-  const have = set.list.filter(o => o.read).length
-  const want = set.list.length - have
-  const pic = set.list.find(o => o.cover) ?? { title: set.name }
-  return `<div class="row serie"><button class="open" data-act="collection" data-id="${esc(set.id)}">${cover(pic, set.color)}<span class="text">
-    <b>${esc(set.name)}</b><span>${plural(have, 'objet')}</span>${want ? `<span class="muted">${want} voulu${want > 1 ? 's' : ''}</span>` : ''}</span></button></div>`
-}
 function objectResults() {
   const all = objets()
   if (search) {
@@ -311,10 +304,12 @@ function objectResults() {
     return found.length ? `<div class="count"><span>${plural(found.length, 'objet')}</span></div>${objectList(found)}`
       : '<div class="empty"><b>Aucun résultat</b><p>Aucun objet ne correspond à cette recherche.</p><button class="secondary" data-act="clear">Tout afficher</button></div>'
   }
-  const sets = rubriquesFor('objet').map(r => ({ id: r.id, name: r.name, color: r.color, list: all.filter(o => o.rubrique === r.id) }))
+  const sets = rubriquesFor('objet').map(r => ({ id: r.id, name: r.name, list: all.filter(o => o.rubrique === r.id) }))
   const loose = all.filter(o => !rubriqueOf(o))
-  if (loose.length) sets.push({ id: 'none', name: 'Sans rubrique', color: 'gray', list: loose })
-  return sets.map(collectionRow).join('')
+  if (loose.length) sets.push({ id: 'none', name: 'Sans rubrique', list: loose })
+  // « Tout » : les objets, rubrique par rubrique. Une rubrique vide n'a que sa pastille.
+  if (!all.length) return '<div class="empty"><b>Aucun objet pour l\'instant</b><p>Ajoutez vos objets avec une photo.</p><button class="primary" data-act="add">Ajouter un objet</button></div>'
+  return sets.filter(set => set.list.length).map(set => `<section><h2><button class="more" data-act="collection" data-id="${esc(set.id)}">${esc(set.name)} <span class="muted">${set.list.length} ›</span></button></h2>${objectList(set.list.sort(byTitle))}</section>`).join('')
 }
 function collectionPage(id) {
   const set = rubriques.find(r => r.id === id)
@@ -323,6 +318,7 @@ function collectionPage(id) {
   return `<div class="top"><button class="back" data-act="collection" data-id="">‹ Collections</button><span style="flex:1"></span>${layoutButton()}
     <button class="icon" data-act="add" aria-label="Ajouter un objet">${icon('plus')}</button></div>
     <h1>${esc(set?.name ?? 'Sans rubrique')}</h1>
+    ${rubriqueChips('objet', id)}
     ${set ? `<p><button class="filebtn" data-act="edit-rubrique" data-id="${esc(id)}">Modifier la rubrique</button></p>` : ''}
     <p class="muted">Glissez un objet vers la gauche pour le passer de « Ma collection » à « Je le veux », et inversement.</p>
     <div id="results">${list.length ? groups.map(([title, own]) => own.length ? `<section><h2>${title} <span class="muted">${own.length}</span></h2>${objectList(own)}</section>` : '').join('')
@@ -358,7 +354,7 @@ const views = {
     openCollection = ''
     const top = `<div class="top">${accountButton()}<h1>Collections</h1>${layoutButton()}
       <button class="icon" data-act="add" aria-label="Ajouter un objet">${icon('plus')}</button></div>`
-    const chips = `<div class="chips">${newRubriqueChip('objet')}</div>`
+    const chips = rubriqueChips('objet', '')
     if (!all.length && !sets.length) return `${top}${chips}<div class="empty"><b>Aucune collection</b><p>Figurines, vinyles, cartes, jeux… Créez une rubrique, puis ajoutez-y vos objets avec une photo.</p></div>`
     return `${top}${searchBox('Nom, rubrique, notes…')}${chips}<div id="results">${objectResults()}</div>`
   },
@@ -1599,7 +1595,8 @@ const actions = {
   returned: id => giveBack(books.find(b => b.id === id)),
   chip: id => {
     const type = TYPES[tab]
-    if (id && id !== 'none' && id === (type ? chosen[type] : filters.rubrique)) return editRubrique(rubriques.find(r => r.id === id))
+    if (id && id !== 'none' && id === (tab === 'collections' ? openCollection : type ? chosen[type] : filters.rubrique)) return editRubrique(rubriques.find(r => r.id === id))
+    if (tab === 'collections') return actions.collection(id)
     if (type) chosen[type] = id
     else filters.rubrique = id
     render()
