@@ -16,7 +16,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '21'
+const VERSION = '22'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -34,10 +34,12 @@ const WORDS = {
   tv: { one: 'série', the: 'la série', this: 'cette série', read: 'vu', reading: 'visionnage' },
   objet: { one: 'objet', the: "l'objet", this: 'cet objet', read: 'possédé', reading: '' },
 }
-// Les rubriques servent aux livres, aux séries TV (scope « tv ») et aux collections d'objets (scope « objet »).
-const scopeOf = type => type === 'tv' || type === 'objet' ? type : ''
+// Chaque onglet a ses rubriques : livres (sans scope), films (« film »), séries TV (« tv ») et objets (« objet »).
+const SCOPES = ['film', 'tv', 'objet']
+const scopeOf = type => SCOPES.includes(type) ? type : ''
 const rubriquesFor = scope => rubriques.filter(r => (r.scope ?? '') === scope)
-let tvRubrique = ''
+// Rubrique choisie dans les onglets Films et Séries TV.
+const chosen = { film: '', tv: '' }
 let openCollection = ''
 const words = book => WORDS[typeOf(book)]
 const noFilters = () => ({ rubrique: '', read: '', loan: '', author: '' })
@@ -237,7 +239,7 @@ const row = (book, showRead = false) => `<div class="row swipe" data-id="${esc(b
     ${seriesLine(book) ? `<span>${esc(seriesLine(book))}</span>` : ''}
     ${book.authors ? `<span class="muted">${esc(book.authors)}</span>` : ''}
     ${book.borrower ? `<span class="lent">Prêté à ${esc(book.borrower)}</span>` : ''}
-    ${book.type === 'objet' && search ? `<span class="muted">${esc(rubriqueOf(book)?.name ?? 'Sans collection')}${book.read ? '' : ' · je le veux'}</span>` : ''}
+    ${book.type === 'objet' && search ? `<span class="muted">${esc(rubriqueOf(book)?.name ?? 'Sans rubrique')}${book.read ? '' : ' · je le veux'}</span>` : ''}
     ${showRead ? (book.read ? '<span class="done">Lu</span>' : '<span class="muted">Pas encore lu</span>') : ''}
     ${book.type === 'film' && book.read && book.seenDate ? `<span class="muted">Vu le ${longDate(book.seenDate)}</span>` : ''}
     ${book.type === 'film' && !book.read && book.release > today() ? `<span class="done">Au cinéma le ${longDate(book.release)}</span>` : ''}
@@ -250,7 +252,7 @@ function visibleBooks() {
   const own = tab === 'library'
   const found = books.filter(book => {
     if (typeOf(book) !== type) return false
-    if (type === 'tv' && tvRubrique && (rubriqueOf(book)?.id ?? 'none') !== tvRubrique) return false
+    if (chosen[type] && (rubriqueOf(book)?.id ?? 'none') !== chosen[type]) return false
     if (!own) return terms.every(word => fold([book.title, book.authors, book.volume, book.year, book.borrower, book.notes].join(' ')).includes(word))
     if (filters.rubrique && (rubriqueOf(book)?.id ?? 'none') !== filters.rubrique) return false
     if (filters.read && book.read !== (filters.read === 'yes')) return false
@@ -277,15 +279,16 @@ const layoutButton = () => `<button class="icon" data-act="layout" aria-label="$
 const mediaView = (title, type) => `<div class="top">${accountButton()}<h1>${title}</h1>${layoutButton()}
     <button class="icon" data-act="add" aria-label="Ajouter ${type === 'film' ? 'un film' : 'une série'}">${icon('plus')}</button></div>
     ${searchBox(type === 'film' ? 'Titre, réalisateur, année…' : 'Titre, saison, année…')}
-    ${type === 'tv' ? tvChips() : ''}
+    ${rubriqueChips(type, chosen[type])}
     <div id="results">${results()}</div>`
-/** Rubriques des séries TV : toucher la rubrique déjà choisie permet de la modifier. */
-function tvChips() {
-  const own = rubriquesFor('tv')
-  const loose = own.length && books.some(b => b.type === 'tv' && !rubriqueOf(b))
+/** Rubriques d'un onglet : toucher la rubrique déjà choisie permet de la modifier. */
+const newRubriqueChip = scope => `<button class="chip" data-act="new-rubrique" data-id="${scope}">+ Rubrique</button>`
+function rubriqueChips(scope, selected) {
+  const own = rubriquesFor(scope)
+  const loose = own.length && books.some(b => typeOf(b) === scope && !rubriqueOf(b))
   const chips = [['', 'Tout'], ...own.map(r => [r.id, r.name]), ...(loose ? [['none', 'Sans rubrique']] : [])]
-  return `<div class="chips">${chips.map(([id, name]) => `<button class="chip" data-act="tv-chip" data-id="${esc(id)}" aria-pressed="${tvRubrique === id}">${esc(name)}</button>`).join('')}
-    <button class="chip" data-act="new-tv-rubrique">+ Rubrique</button></div>`
+  return `<div class="chips">${chips.map(([id, name]) => `<button class="chip" data-act="chip" data-id="${esc(id)}" aria-pressed="${selected === id}">${esc(name)}</button>`).join('')}
+    ${newRubriqueChip(scope)}</div>`
 }
 
 // ---------- Collections d'objets ----------
@@ -310,8 +313,8 @@ function objectResults() {
   }
   const sets = rubriquesFor('objet').map(r => ({ id: r.id, name: r.name, color: r.color, list: all.filter(o => o.rubrique === r.id) }))
   const loose = all.filter(o => !rubriqueOf(o))
-  if (loose.length) sets.push({ id: 'none', name: 'Sans collection', color: 'gray', list: loose })
-  return `${sets.map(collectionRow).join('')}<div class="stackv"><button class="secondary" data-act="new-collection">Nouvelle collection</button></div>`
+  if (loose.length) sets.push({ id: 'none', name: 'Sans rubrique', color: 'gray', list: loose })
+  return sets.map(collectionRow).join('')
 }
 function collectionPage(id) {
   const set = rubriques.find(r => r.id === id)
@@ -319,22 +322,24 @@ function collectionPage(id) {
   const groups = [['Ma collection', list.filter(o => o.read)], ['Je le veux', list.filter(o => !o.read)]]
   return `<div class="top"><button class="back" data-act="collection" data-id="">‹ Collections</button><span style="flex:1"></span>${layoutButton()}
     <button class="icon" data-act="add" aria-label="Ajouter un objet">${icon('plus')}</button></div>
-    <h1>${esc(set?.name ?? 'Sans collection')}</h1>
-    ${set ? `<p><button class="filebtn" data-act="edit-rubrique" data-id="${esc(id)}">Modifier la collection</button></p>` : ''}
+    <h1>${esc(set?.name ?? 'Sans rubrique')}</h1>
+    ${set ? `<p><button class="filebtn" data-act="edit-rubrique" data-id="${esc(id)}">Modifier la rubrique</button></p>` : ''}
     <p class="muted">Glissez un objet vers la gauche pour le passer de « Ma collection » à « Je le veux », et inversement.</p>
     <div id="results">${list.length ? groups.map(([title, own]) => own.length ? `<section><h2>${title} <span class="muted">${own.length}</span></h2>${objectList(own)}</section>` : '').join('')
-      : '<div class="empty"><b>Collection vide</b><p>Ajoutez vos objets avec une photo.</p><button class="primary" data-act="add">Ajouter un objet</button></div>'}</div>`
+      : '<div class="empty"><b>Rubrique vide</b><p>Ajoutez vos objets avec une photo.</p><button class="primary" data-act="add">Ajouter un objet</button></div>'}</div>`
 }
 
 const needsInstall = () => /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone
+
+const rubriquesBox = (title, scope, one) => `<h2>${title}</h2>
+    <div class="box">${rubriquesFor(scope).map(r => `<button class="line" data-act="edit-rubrique" data-id="${esc(r.id)}"><span class="rub" style="--c:var(--${r.color})">${esc(r.name)}</span><span class="muted">${plural(books.filter(b => typeOf(b) === scope && b.rubrique === r.id).length, one)}</span></button>`).join('')}
+      <button class="line" data-act="new-rubrique" data-id="${scope}">Nouvelle rubrique</button></div>`
 
 const views = {
   library() {
     const open = openSeries && collections().find(c => c.key === openSeries)
     if (open) { setTimeout(() => findMissing(open), 300); return seriesPage(open) }
     openSeries = ''
-    const unsorted = books.some(b => isBook(b) && !rubriqueOf(b))
-    const chips = [['', 'Tout'], ...rubriquesFor('').map(r => [r.id, r.name]), ...(unsorted ? [['none', 'Sans rubrique']] : [])]
     const filtering = filters.read || filters.loan || filters.author
     return `${needsInstall() ? `<p class="notice"><b>Installez d'abord l'app :</b> dans Safari, touchez Partager puis « Sur l'écran d'accueil », et ouvrez-la depuis sa nouvelle icône. Les livres ajoutés ici, dans Safari, ne s'y retrouveront pas.</p>` : ''}
     <div class="top">${accountButton()}<h1>Mes livres</h1>
@@ -342,7 +347,7 @@ const views = {
       <button class="icon" data-act="add" aria-label="Ajouter un livre à la main">${icon('plus')}</button>
       <button class="icon ${filtering ? 'on' : ''}" data-act="filters" aria-label="Filtrer et trier">${icon('filter')}</button></div>
     ${searchBox('Titre, auteur, série, éditeur…')}
-    <div class="chips">${chips.map(([id, name]) => `<button class="chip" data-act="chip" data-id="${esc(id)}" aria-pressed="${filters.rubrique === id}">${esc(name)}</button>`).join('')}</div>
+    ${rubriqueChips('', filters.rubrique)}
     <div id="results">${results()}</div>`
   },
 
@@ -353,8 +358,9 @@ const views = {
     openCollection = ''
     const top = `<div class="top">${accountButton()}<h1>Collections</h1>${layoutButton()}
       <button class="icon" data-act="add" aria-label="Ajouter un objet">${icon('plus')}</button></div>`
-    if (!all.length && !sets.length) return `${top}<div class="empty"><b>Aucune collection</b><p>Figurines, vinyles, cartes, jeux… Créez une collection, puis ajoutez-y vos objets avec une photo.</p><button class="primary" data-act="new-collection">Créer une collection</button></div>`
-    return `${top}${searchBox('Nom, collection, notes…')}<div id="results">${objectResults()}</div>`
+    const chips = `<div class="chips">${newRubriqueChip('objet')}</div>`
+    if (!all.length && !sets.length) return `${top}${chips}<div class="empty"><b>Aucune collection</b><p>Figurines, vinyles, cartes, jeux… Créez une rubrique, puis ajoutez-y vos objets avec une photo.</p></div>`
+    return `${top}${searchBox('Nom, rubrique, notes…')}${chips}<div id="results">${objectResults()}</div>`
   },
 
   films: () => { setTimeout(refreshFilms, 300); return mediaView('Mes films', 'film') },
@@ -366,12 +372,10 @@ const views = {
     <div id="account">${accountBox()}</div>
     <h2>Notifications</h2>
     ${notificationsBox()}
-    <h2>Rubriques des livres</h2>
-    <div class="box">${rubriquesFor('').map(r => `<button class="line" data-act="edit-rubrique" data-id="${esc(r.id)}"><span class="rub" style="--c:var(--${r.color})">${esc(r.name)}</span><span class="muted">${plural(books.filter(b => isBook(b) && b.rubrique === r.id).length, 'livre')}</span></button>`).join('')}
-      <button class="line" data-act="new-rubrique">Nouvelle rubrique</button></div>
-    <h2>Rubriques des séries TV</h2>
-    <div class="box">${rubriquesFor('tv').map(r => `<button class="line" data-act="edit-rubrique" data-id="${esc(r.id)}"><span class="rub" style="--c:var(--${r.color})">${esc(r.name)}</span><span class="muted">${plural(books.filter(b => b.type === 'tv' && b.rubrique === r.id).length, 'série')}</span></button>`).join('')}
-      <button class="line" data-act="new-tv-rubrique">Nouvelle rubrique</button></div>
+    ${rubriquesBox('Rubriques des livres', '', 'livre')}
+    ${rubriquesBox('Rubriques des films', 'film', 'film')}
+    ${rubriquesBox('Rubriques des séries TV', 'tv', 'série')}
+    ${rubriquesBox('Rubriques des collections', 'objet', 'objet')}
     <h2>Fichier de sauvegarde</h2>
     <p>${user ? 'En plus du compte, vous pouvez garder une copie dans un fichier.' : "Sans compte, vos livres sont uniquement sur ce téléphone. Gardez une copie dans l'app Fichiers ou par e-mail."}</p>
     <div class="stackv"><button class="primary" data-act="export" ${books.length ? '' : 'disabled'}>Sauvegarder ma bibliothèque (${books.length})</button>
@@ -578,7 +582,7 @@ function results() {
     ? `<div class="empty"><b>Aucun${type === 'tv' ? 'e série' : ' film'} pour l'instant</b><p>Touchez + en haut pour chercher ${type === 'tv' ? 'une série par son titre' : 'un film par son titre'}. L'affiche est ajoutée quand elle est trouvée.</p><button class="primary" data-act="add">Ajouter ${type === 'tv' ? 'une série' : 'un film'}</button></div>`
     : '<div class="empty"><b>Votre bibliothèque est vide</b><p>Scannez le code-barres au dos d\'un livre pour l\'ajouter.</p><button class="primary" data-act="scan">Scanner un livre</button></div>'
   const found = visibleBooks()
-  const filtering = search || (tab === 'library' && Object.values(filters).some(Boolean)) || (tab === 'tv' && tvRubrique)
+  const filtering = search || (tab === 'library' && Object.values(filters).some(Boolean)) || chosen[type]
   if (!found.length) return '<div class="empty"><b>Aucun résultat</b><p>Rien ne correspond à cette recherche ou à ces filtres.</p><button class="secondary" data-act="clear">Tout afficher</button></div>'
   const head = `<div class="count"><span>${plural(found.length, WORDS[type].one)}</span>${filtering ? '<button class="filebtn" data-act="clear">Tout afficher</button>' : ''}</div>`
   const list = items => layout === 'mosaique' ? `<div class="mosaic">${items.map(tile).join('')}</div>` : items.map(type === 'tv' ? tvRow : b => row(b)).join('')
@@ -662,7 +666,7 @@ function bookForm(book, { isNew, message, coverTask } = {}) {
     ${input('title', 'Titre', 'required')}
     <button type="button" class="translate" id="to-french" hidden>Ajouter le titre français</button>
     ${input('authors', 'Auteurs, séparés par une virgule')}
-    <label>Rubrique<select name="rubrique">${option('', 'Sans rubrique', book.rubrique)}${rubriquesFor('').map(r => option(r.id, r.name, book.rubrique)).join('')}</select></label>
+    <label>Rubrique<select name="rubrique">${option('', 'Sans rubrique', book.rubrique)}${rubriquesFor('').map(r => option(r.id, r.name, book.rubrique)).join('')}${option('new', 'Nouvelle rubrique…', '')}</select></label>
     <label class="toggle">J'ai lu ce livre<input type="checkbox" name="read" ${book.read ? 'checked' : ''}></label>
     ${input('series', 'Série')}
     <div class="two">${input('volume', 'Tome', 'inputmode="numeric"')}${input('year', 'Année', 'inputmode="numeric"')}</div>
@@ -775,7 +779,7 @@ function mediaForm(item, { isNew } = {}) {
     <div class="fields"><div class="cover-edit"><span id="cover-preview" style="--w:76px"></span><label class="filebtn"><span></span><input type="file" accept="image/*" id="cover-file"></label></div>
     ${input('title', 'Titre', 'required')}
     ${input('authors', tv ? 'Chaîne' : 'Réalisateur')}
-    ${tv ? `<label>Rubrique<select name="rubrique">${option('', 'Sans rubrique', item.rubrique)}${rubriquesFor('tv').map(r => option(r.id, r.name, item.rubrique)).join('')}${option('new', 'Nouvelle rubrique…', '')}</select></label>` : ''}
+    <label>Rubrique<select name="rubrique">${option('', 'Sans rubrique', item.rubrique)}${rubriquesFor(item.type).map(r => option(r.id, r.name, item.rubrique)).join('')}${option('new', 'Nouvelle rubrique…', '')}</select></label>
     ${tv ? `<p class="muted" id="tv-hint">${link ? 'Vous cocherez les épisodes vus sur la fiche de la série.' : 'Choisissez la série dans la recherche pour suivre ses épisodes.'}</p>`
       : `<label class="toggle">J'ai vu ce film<input type="checkbox" name="read" ${item.read ? 'checked' : ''}></label>`}
     ${input('year', 'Année', 'inputmode="numeric"')}
@@ -841,7 +845,7 @@ function mediaForm(item, { isNew } = {}) {
         result.seenDate = result.read ? item.seenDate || today() : ''
       }
       for (const name of ['title', 'authors', 'year', 'notes']) result[name] = form.elements[name].value.trim()
-      if (tv) result.rubrique = form.rubrique.value
+      result.rubrique = form.rubrique.value
       if (!result.title) return toast(`Donnez un titre ${tv ? 'à la série' : 'au film'}.`)
       if (tv && link && books.some(b => b.id !== item.id && b.tvmaze === link)) return toast('Cette série est déjà dans vos séries.')
       close(result)
@@ -965,7 +969,7 @@ function objetForm(item, { isNew } = {}) {
   return openSheet($('#sheet'), `<form>${bar(isNew ? 'Nouvel objet' : 'Modifier', isNew ? 'Ajouter' : 'Enregistrer')}
     <div class="fields"><div class="cover-edit"><span id="cover-preview" style="--w:76px"></span><label class="filebtn"><span></span><input type="file" accept="image/*" id="cover-file"></label></div>
     <label>Nom<input name="title" value="${esc(item.title)}" required autocomplete="off"></label>
-    <label>Collection<select name="rubrique">${option('', 'Sans collection', item.rubrique)}${rubriquesFor('objet').map(r => option(r.id, r.name, item.rubrique)).join('')}${option('new', 'Nouvelle collection…', '')}</select></label>
+    <label>Rubrique<select name="rubrique">${option('', 'Sans rubrique', item.rubrique)}${rubriquesFor('objet').map(r => option(r.id, r.name, item.rubrique)).join('')}${option('new', 'Nouvelle rubrique…', '')}</select></label>
     <label class="toggle">Je l'ai déjà<input type="checkbox" name="read" ${item.read ? 'checked' : ''}></label>
     <p class="muted">Décoché, l'objet va dans « Je le veux ».</p>
     <label>Notes<textarea name="notes" rows="3">${esc(item.notes)}</textarea></label></div></form>`,
@@ -992,7 +996,7 @@ function objetForm(item, { isNew } = {}) {
 async function editBook(book, options = {}) {
   let result = await (book.type === 'objet' ? objetForm : book.type ? mediaForm : bookForm)(book, options)
   if (!result) return false
-  // « Nouvelle collection… » ou « Nouvelle rubrique… » choisi dans la fiche : on la crée d'abord.
+  // « Nouvelle rubrique… » choisi dans la fiche : on la crée d'abord.
   if (result.rubrique === 'new') result = { ...result, rubrique: await editRubrique(null, scopeOf(result.type)) || '' }
   await saveBook(result)
   if (options.isNew && result.series) {
@@ -1016,8 +1020,8 @@ async function showBook(id) {
       <div class="box"><label class="toggle">${book.type === 'objet' ? "Je l'ai déjà" : `J'ai ${words(book).read} ${words(book).this}`}<input type="checkbox" ${book.read ? 'checked' : ''}></label>
       ${book.borrower ? `<div class="line"><span class="lent">Prêté à ${esc(book.borrower)}</span><span class="muted">depuis le ${longDate(book.loanDate)}</span></div><button class="line" data-do="return">Marquer comme rendu</button>`
         : `<button class="line" data-do="lend">Prêter ${words(book).this}</button>`}</div>
-      ${isBook(book) || book.year ? `<div class="box">${isBook(book) ? line('Rubrique', rubriqueOf(book)?.name ?? 'Sans rubrique') : ''}${line('Éditeur', book.publisher)}${line('Année', book.year)}${line('ISBN', book.isbn)}</div>` : ''}
-      ${book.type === 'objet' ? `<div class="box">${line('Collection', rubriqueOf(book)?.name ?? 'Sans collection')}</div>` : ''}
+      ${book.type !== 'objet' ? `<div class="box">${line('Rubrique', rubriqueOf(book)?.name ?? 'Sans rubrique')}${line('Éditeur', book.publisher)}${line('Année', book.year)}${line('ISBN', book.isbn)}</div>` : ''}
+      ${book.type === 'objet' ? `<div class="box">${line('Rubrique', rubriqueOf(book)?.name ?? 'Sans rubrique')}</div>` : ''}
       ${book.notes ? `<div class="box"><p class="notes">${esc(book.notes)}</p></div>` : ''}
       <div class="box"><button class="line danger" data-do="delete">Supprimer ${words(book).this}</button></div>`,
     close => {
@@ -1165,16 +1169,15 @@ async function giveBack(book) {
   toast(`${book.borrower} a rendu le livre`)
 }
 
-/** Crée ou modifie une rubrique (ou une collection d'objets). Renvoie son identifiant, '' si supprimée. */
+/** Crée ou modifie une rubrique. Renvoie son identifiant, '' si supprimée. */
 async function editRubrique(rubrique, scope = '') {
   const current = rubrique ?? { id: newId(), name: '', color: 'teal', order: Math.max(-1, ...rubriques.map(r => r.order)) + 1, ...(scope ? { scope } : {}) }
   const kind = current.scope ?? ''
-  const noun = kind === 'objet' ? 'collection' : 'rubrique'
-  const example = { '': 'Policier, Cuisine, Comics…', tv: 'À deux, Animés, Documentaires…', objet: 'Figurines, Vinyles, Cartes…' }[kind]
-  const result = await openSheet($('#sheet'), `<form>${bar(rubrique ? `Modifier la ${noun}` : `Nouvelle ${noun}`, rubrique ? 'Enregistrer' : 'Créer')}
+  const example = { '': 'Policier, Cuisine, Comics…', film: 'À deux, Classiques, Animation…', tv: 'À deux, Animés, Documentaires…', objet: 'Figurines, Vinyles, Cartes…' }[kind]
+  const result = await openSheet($('#sheet'), `<form>${bar(rubrique ? `Modifier la rubrique` : `Nouvelle rubrique`, rubrique ? 'Enregistrer' : 'Créer')}
     <div class="fields"><label>Nom<input name="label" value="${esc(current.name)}" placeholder="${example}" required autocomplete="off"></label>
     <fieldset class="swatches"><legend>Couleur</legend>${Object.entries(COLORS).map(([key, label]) => `<label style="--c:var(--${key})"><input type="radio" name="color" value="${key}" aria-label="${label}" ${key === current.color ? 'checked' : ''}></label>`).join('')}</fieldset>
-    ${rubrique ? `<button type="button" class="secondary danger" data-delete>Supprimer la ${noun}</button>` : ''}</div></form>`,
+    ${rubrique ? `<button type="button" class="secondary danger" data-delete>Supprimer la rubrique</button>` : ''}</div></form>`,
   close => {
     const form = $('#sheet form')
     form.onsubmit = event => {
@@ -1185,14 +1188,14 @@ async function editRubrique(rubrique, scope = '') {
   })
   if (!result) return
   if (result === 'delete') {
-    const kept = { '': 'Ses livres restent dans votre bibliothèque, sans rubrique.', tv: 'Ses séries restent dans vos séries TV, sans rubrique.', objet: 'Ses objets sont gardés, dans « Sans collection ».' }[kind]
+    const kept = { '': 'Ses livres restent dans votre bibliothèque, sans rubrique.', film: 'Ses films restent dans vos films, sans rubrique.', tv: 'Ses séries restent dans vos séries TV, sans rubrique.', objet: 'Ses objets sont gardés, dans « Sans rubrique ».' }[kind]
     if (!await ask(`Supprimer « ${rubrique.name} » ?`, kept, 'Supprimer')) return
     const moved = books.filter(b => b.rubrique === rubrique.id).map(b => ({ ...b, rubrique: '' }))
     await commit({ deleteRubriques: [rubrique.id], books: moved })
     books = books.map(b => moved.find(m => m.id === b.id) ?? b)
     rubriques = rubriques.filter(r => r.id !== rubrique.id)
     if (filters.rubrique === rubrique.id) filters.rubrique = ''
-    if (tvRubrique === rubrique.id) tvRubrique = ''
+    for (const type in chosen) if (chosen[type] === rubrique.id) chosen[type] = ''
     if (openCollection === rubrique.id) openCollection = ''
     render()
     return ''
@@ -1362,7 +1365,7 @@ function cleanBook(b) {
     aired: Number(b.aired) || 0, ended: b.ended === true, lastSeen: Number(b.lastSeen) || 0 }
 }
 const cleanRubrique = r => ({ id: String(r.id), name: String(r.name), color: r.color in COLORS ? r.color : 'teal', order: Number(r.order) || 0,
-  ...(r.scope === 'tv' || r.scope === 'objet' ? { scope: r.scope } : {}) })
+  ...(SCOPES.includes(r.scope) ? { scope: r.scope } : {}) })
 
 async function importBackup(file) {
   let data
@@ -1586,7 +1589,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) runS
 const actions = {
   scan: openScanner,
   add: () => tab === 'collections' ? editBook({ ...blankBook(), type: 'objet', read: true, rubrique: rubriques.some(r => r.id === openCollection) ? openCollection : '' }, { isNew: true })
-    : TYPES[tab] ? editBook({ ...blankBook(), type: TYPES[tab], rubrique: tab === 'tv' && rubriques.some(r => r.id === tvRubrique) ? tvRubrique : '' }, { isNew: true }) : editBook({ ...blankBook(), rubrique: rubriques.some(r => r.id === filters.rubrique) ? filters.rubrique : '' }, { isNew: true }),
+    : TYPES[tab] ? editBook({ ...blankBook(), type: TYPES[tab], rubrique: rubriques.some(r => r.id === chosen[TYPES[tab]]) ? chosen[TYPES[tab]] : '' }, { isNew: true }) : editBook({ ...blankBook(), rubrique: rubriques.some(r => r.id === filters.rubrique) ? filters.rubrique : '' }, { isNew: true }),
   filters: editFilters,
   book: id => books.find(b => b.id === id)?.tvmaze ? showTv(id) : showBook(id),
   'push-on': pushOnAction,
@@ -1594,9 +1597,15 @@ const actions = {
   'next-ep': id => markNext(books.find(b => b.id === id)),
   read: id => { const book = books.find(b => b.id === id); return saveBook({ ...book, read: !book.read }) },
   returned: id => giveBack(books.find(b => b.id === id)),
-  chip: id => { filters.rubrique = id; render() },
+  chip: id => {
+    const type = TYPES[tab]
+    if (id && id !== 'none' && id === (type ? chosen[type] : filters.rubrique)) return editRubrique(rubriques.find(r => r.id === id))
+    if (type) chosen[type] = id
+    else filters.rubrique = id
+    render()
+  },
   layout: () => { layout = layout === 'liste' ? 'mosaique' : 'liste'; localStorage.setItem('affichage', layout); render() },
-  clear: () => { search = ''; filters = noFilters(); tvRubrique = ''; render() },
+  clear: () => { search = ''; filters = noFilters(); chosen.film = chosen.tv = ''; render() },
   erase: () => {
     const field = $('#search')
     search = field.value = ''
@@ -1606,17 +1615,10 @@ const actions = {
   account: () => { if (tab !== 'backup') lastTab = tab; tab = 'backup'; render(); scrollTo(0, 0) },
   back: () => { tab = lastTab; render(); scrollTo(0, 0) },
   serie: key => { openSeries = key; render(); scrollTo(0, 0) },
-  'new-rubrique': () => editRubrique(),
+  'new-rubrique': scope => editRubrique(null, scope),
   'series-total': editSeriesTotal,
   buy: addMissing,
-  'new-tv-rubrique': () => editRubrique(null, 'tv'),
-  'new-collection': () => editRubrique(null, 'objet'),
   collection: id => { openCollection = id; search = ''; render(); scrollTo(0, 0) },
-  'tv-chip': id => {
-    if (id && id !== 'none' && id === tvRubrique) return editRubrique(rubriques.find(r => r.id === id))
-    tvRubrique = id
-    render()
-  },
   'edit-rubrique': id => editRubrique(rubriques.find(r => r.id === id)),
   export: exportBackup,
   signup: () => accountForm(true),

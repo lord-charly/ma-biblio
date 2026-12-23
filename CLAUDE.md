@@ -52,8 +52,9 @@ Livres, films et séries sont dans le même stockage ; films, séries et objets 
 
 - Onglets : Livres, Collections, scan, Films, Séries TV. Compte en haut à gauche. Pas d'onglet Prêts.
 - Livres : une ligne par série (progression, tomes manquants, page de la série listant chaque tome : lu, pas encore lu, pas acheté ; nombre de tomes parus facultatif, champ `seriesTotal` copié sur chaque tome) et une ligne par livre seul. Une recherche affiche les livres un par un.
-- Collections : objets (figurines, vinyles…) avec photo, rangés dans des collections créées par l'utilisateur, « Ma collection » / « Je le veux ». Ce sont des éléments `type: 'objet'` ; leur collection est une rubrique `scope: 'objet'`.
-- Séries TV : rubriques à part (`scope: 'tv'`), en pastilles en haut de l'onglet ; toucher la pastille choisie la modifie. Rubriques des livres et des séries TV aussi gérées dans Compte.
+- Collections : objets (figurines, vinyles…) avec photo, rangés dans des rubriques créées par l'utilisateur, « Ma collection » / « Je le veux ». Ce sont des éléments `type: 'objet'` ; leur rubrique a `scope: 'objet'`.
+- Rubriques : chaque onglet a les siennes (livres sans `scope`, `'film'`, `'tv'`, `'objet'`), avec un bouton « + Rubrique » en haut ; toucher la pastille choisie la modifie. Toutes sont aussi gérées dans Compte.
+- Tomes pas achetés : titre par Wikidata, couverture par la BnF, un tome à la fois (la BnF bloque les demandes trop rapprochées).
 - Livres : glisser à droite supprime, glisser à gauche marque lu ou non lu. Pas de pastille ni de coche dans la liste.
 - Films et séries : suivi inspiré de l'app Bingers, épisode par épisode.
 - Titres japonais affichés « traduction française (original) ».
