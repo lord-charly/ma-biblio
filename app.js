@@ -17,7 +17,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '26'
+const VERSION = '27'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -306,36 +306,39 @@ function objectResults() {
     const terms = fold(search).split(/\s+/).filter(Boolean)
     const found = all.filter(o => terms.every(w => fold([o.title, o.notes, rubriqueOf(o)?.name].join(' ')).includes(w))).sort(byTitle)
     return found.length ? `<div class="count"><span>${plural(found.length, 'objet')}</span></div>${objectList(found)}`
-      : '<div class="empty"><b>Aucun résultat</b><p>Aucun objet ne correspond à cette recherche.</p><button class="secondary" data-act="clear">Tout afficher</button></div>'
+      : '<div class="empty"><b>Aucun résultat</b><p>Vous n\'avez aucun objet de ce nom. Pour en ajouter un, ouvrez sa collection et cherchez-le dedans.</p><button class="secondary" data-act="clear">Tout afficher</button></div>'
   }
-  const sets = rubriquesFor('objet').map(r => ({ id: r.id, name: r.name, list: all.filter(o => o.rubrique === r.id) }))
+  const sets = rubriquesFor('objet').map(r => ({ id: r.id, name: r.name, catalog: r.catalog, list: all.filter(o => o.rubrique === r.id) }))
   const loose = all.filter(o => !rubriqueOf(o))
   if (loose.length) sets.push({ id: 'none', name: 'Sans rubrique', list: loose })
-  // « Tout » : les objets, rubrique par rubrique. Une rubrique vide n'a que sa pastille.
-  if (!all.length) return '<div class="empty"><b>Aucun objet pour l\'instant</b><p>Ajoutez vos objets avec une photo.</p><button class="primary" data-act="add">Ajouter un objet</button></div>'
-  return sets.filter(set => set.list.length).map(set => `<section><h2><button class="more" data-act="collection" data-id="${esc(set.id)}">${esc(set.name)} <span class="muted">${set.list.length} ›</span></button></h2>${objectList(set.list.sort(byTitle))}</section>`).join('')
+  // « Tout » : les objets, rubrique par rubrique. Une collection de catalogue encore vide propose d'y chercher ; une rubrique vide n'a que sa pastille.
+  const shown = sets.filter(set => set.list.length || set.catalog)
+  if (!shown.length) return '<div class="empty"><b>Aucun objet pour l\'instant</b><p>Ajoutez une collection, puis cherchez-y vos objets.</p></div>'
+  return shown.map(set => `<section><h2><button class="more" data-act="collection" data-id="${esc(set.id)}">${esc(set.name)} <span class="muted">${set.list.length} ›</span></button></h2>${set.list.length ? objectList(set.list.sort(byTitle))
+    : `<button class="secondary" data-act="collection" data-id="${esc(set.id)}">Chercher des objets à ajouter</button>`}</section>`).join('')
 }
 function collectionPage(id) {
   const set = rubriques.find(r => r.id === id)
   if (set?.catalog) setTimeout(() => loadCatalog(set), 0)
   return `<div class="top"><button class="back" data-act="collection" data-id="">‹ Collections</button><span style="flex:1"></span>${layoutButton()}
-    <button class="icon" data-act="add" aria-label="Ajouter un objet">${icon('plus')}</button></div>
+    ${set?.catalog ? '' : `<button class="icon" data-act="add" aria-label="Ajouter avec une photo">${icon('plus')}</button>`}</div>
     <h1>${esc(set?.name ?? 'Sans rubrique')}</h1>
-    ${set?.catalog ? `<div class="add-set">${searchBox('Chercher dans cette collection…')}</div>` : ''}
+    ${set?.catalog ? `<div class="add-set">${searchBox('Chercher un objet à ajouter…')}</div>` : ''}
     ${rubriqueChips('objet', id)}
     ${set ? `<p><button class="filebtn" data-act="edit-rubrique" data-id="${esc(id)}">Modifier la rubrique</button></p>` : ''}
-    <p class="muted">Glissez un objet vers la gauche pour le passer de « Ma collection » à « Je le veux », et inversement.</p>
+    ${objets().some(o => (id === 'none' ? !rubriqueOf(o) : o.rubrique === id)) ? '<p class="muted">Glissez un objet vers la gauche pour le passer de « Ma collection » à « Je le veux », et inversement.</p>' : ''}
     <div id="results">${collectionResults(id)}</div>`
 }
 function collectionResults(id) {
   const set = rubriques.find(r => r.id === id)
   const terms = fold(search).split(/\s+/).filter(Boolean)
-  const matches = o => terms.every(w => fold(`${o.title} ${o.notes ?? o.detail}`).includes(w))
+  // « spiderman » trouve aussi « Spider-Man ».
+  const matches = o => { const text = fold(`${o.title} ${o.notes ?? o.detail}`); const tight = text.replace(/[^\p{L}\p{N}]/gu, ''); return terms.every(w => text.includes(w) || tight.includes(w)) }
   const all = objets().filter(o => id === 'none' ? !rubriqueOf(o) : o.rubrique === id)
   const list = all.filter(matches).sort(byTitle)
   const groups = [['Ma collection', list.filter(o => o.read)], ['Je le veux', list.filter(o => !o.read)]]
     .map(([title, own]) => own.length ? `<section><h2>${title} <span class="muted">${own.length}</span></h2>${objectList(own)}</section>` : '').join('')
-  if (!set?.catalog) return groups || '<div class="empty"><b>Rubrique vide</b><p>Ajoutez vos objets avec une photo.</p><button class="primary" data-act="add">Ajouter un objet</button></div>'
+  if (!set?.catalog) return groups || '<div class="empty"><b>Rubrique vide</b><p>Cette collection n\'a pas de catalogue : ajoutez-y vos objets avec une photo.</p><button class="primary" data-act="add">Ajouter avec une photo</button></div>'
   const known = catalogs.get(id)
   if (!known || known === 'loading') return `${groups}<p class="muted" role="status">Chargement du catalogue…</p>`
   if (known === 'error') return `${groups}<p class="notice">Le catalogue n'a pas répondu. Vérifiez la connexion. <button class="filebtn" data-act="retry-catalog">Réessayer</button></p>`
@@ -347,7 +350,7 @@ function collectionResults(id) {
     : item => `<div class="row missing"><button class="open" data-act="catalog-item" data-id="${esc(item.ref)}">${cover({ ...item, cover: known.photos[item.file] }, set.color)}<span class="text"><b>${esc(item.title)}</b><span class="muted">${esc(item.detail)}</span></span></button></div>`
   const rows = missing.slice(0, known.shown).map(line).join('')
   return `<div class="count"><span>${owned} sur ${known.items.length}</span></div>${groups}
-    ${missing.length ? `<section><h2>Je ne l'ai pas <span class="muted">${missing.length}</span></h2><p class="muted">Touchez une ligne pour l'ajouter.</p>${layout === 'mosaique' ? `<div class="mosaic">${rows}</div>` : rows}
+    ${missing.length ? `<section><h2>Je ne l'ai pas <span class="muted">${missing.length}</span></h2><p class="muted">Touchez un objet pour l'ajouter.</p>${layout === 'mosaique' ? `<div class="mosaic">${rows}</div>` : rows}
     ${missing.length > known.shown ? '<div class="stackv"><button class="secondary" data-act="more-items">Afficher la suite</button></div>' : ''}</section>`
     : groups ? '' : '<div class="empty"><b>Aucun résultat</b><p>Rien ne correspond à cette recherche.</p></div>'}
     <p class="muted">Catalogue et photos : ${CATALOGS[set.catalog.source]}.</p>`
@@ -489,8 +492,7 @@ const views = {
     const sets = rubriquesFor('objet')
     if (openCollection && (openCollection === 'none' ? all.some(o => !rubriqueOf(o)) : sets.some(r => r.id === openCollection))) return collectionPage(openCollection)
     openCollection = ''
-    const top = `<div class="top">${accountButton()}<h1>Collections</h1>${layoutButton()}
-      <button class="icon" data-act="add" aria-label="Ajouter un objet">${icon('plus')}</button></div>`
+    const top = `<div class="top">${accountButton()}<h1>Collections</h1>${layoutButton()}</div>`
     const chips = rubriqueChips('objet', '')
     if (!all.length && !sets.length) return `${top}${chips}<div class="empty"><b>Aucune collection</b><p>Figurines, vinyles, cartes, jeux… Cherchez une collection LEGO, Funko Pop, Labubu, Monchhichi, Kenner, ReAction ou Mattel, ou créez la vôtre avec vos photos.</p><button class="primary" data-act="add-collection">Ajouter une collection</button></div>`
     return `${top}${searchBox('Nom, rubrique, notes…')}${chips}<div class="stackv add-set"><button class="secondary" data-act="add-collection">Ajouter une collection</button></div><div id="results">${objectResults()}</div>`
