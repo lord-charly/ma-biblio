@@ -5,6 +5,7 @@ import { Camera, readImage, prepare } from './scanner.js'
 import { needsFrench, withFrench } from './translate.js'
 import { searchMedia, findPoster, releaseDate, filmId, postersFor } from './media.js'
 import { searchShows, loadShow, code } from './tv.js'
+import { searchCollections, lineCollections, completeCatalog, collectionItems, pictures } from './catalog.js'
 
 const $ = (selector, root = document) => root.querySelector(selector)
 const esc = text => String(text ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
@@ -16,7 +17,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '23'
+const VERSION = '24'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -214,7 +215,7 @@ function seriesPage(c) {
 // ---------- Affichage ----------
 
 const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`
-const cover = (book, color = colorOf(book)) => `<span class="cover" style="--c:var(--${color})" aria-hidden="true"><em>${esc(book.title)}</em>${
+const cover = (book, color = colorOf(book)) => `<span class="cover ${book.ref ? 'figure' : ''}" style="--c:var(--${color})" aria-hidden="true"><em>${esc(book.title)}</em>${
   book.cover ? `<img src="${esc(book.cover)}" alt="" loading="lazy">` : ''}</span>`
 
 // Une couverture qui ne charge pas laisse voir la couverture de remplacement.
@@ -313,16 +314,150 @@ function objectResults() {
 }
 function collectionPage(id) {
   const set = rubriques.find(r => r.id === id)
-  const list = objets().filter(o => id === 'none' ? !rubriqueOf(o) : o.rubrique === id).sort(byTitle)
-  const groups = [['Ma collection', list.filter(o => o.read)], ['Je le veux', list.filter(o => !o.read)]]
+  if (set?.catalog) setTimeout(() => loadCatalog(set), 0)
   return `<div class="top"><button class="back" data-act="collection" data-id="">‹ Collections</button><span style="flex:1"></span>${layoutButton()}
     <button class="icon" data-act="add" aria-label="Ajouter un objet">${icon('plus')}</button></div>
     <h1>${esc(set?.name ?? 'Sans rubrique')}</h1>
+    ${set?.catalog ? `<div class="add-set">${searchBox('Chercher dans cette collection…')}</div>` : ''}
     ${rubriqueChips('objet', id)}
     ${set ? `<p><button class="filebtn" data-act="edit-rubrique" data-id="${esc(id)}">Modifier la rubrique</button></p>` : ''}
     <p class="muted">Glissez un objet vers la gauche pour le passer de « Ma collection » à « Je le veux », et inversement.</p>
-    <div id="results">${list.length ? groups.map(([title, own]) => own.length ? `<section><h2>${title} <span class="muted">${own.length}</span></h2>${objectList(own)}</section>` : '').join('')
-      : '<div class="empty"><b>Rubrique vide</b><p>Ajoutez vos objets avec une photo.</p><button class="primary" data-act="add">Ajouter un objet</button></div>'}</div>`
+    <div id="results">${collectionResults(id)}</div>`
+}
+function collectionResults(id) {
+  const set = rubriques.find(r => r.id === id)
+  const terms = fold(search).split(/\s+/).filter(Boolean)
+  const matches = o => terms.every(w => fold(`${o.title} ${o.notes ?? o.detail}`).includes(w))
+  const all = objets().filter(o => id === 'none' ? !rubriqueOf(o) : o.rubrique === id)
+  const list = all.filter(matches).sort(byTitle)
+  const groups = [['Ma collection', list.filter(o => o.read)], ['Je le veux', list.filter(o => !o.read)]]
+    .map(([title, own]) => own.length ? `<section><h2>${title} <span class="muted">${own.length}</span></h2>${objectList(own)}</section>` : '').join('')
+  if (!set?.catalog) return groups || '<div class="empty"><b>Rubrique vide</b><p>Ajoutez vos objets avec une photo.</p><button class="primary" data-act="add">Ajouter un objet</button></div>'
+  const known = catalogs.get(id)
+  if (!known || known === 'loading') return `${groups}<p class="muted" role="status">Chargement du catalogue…</p>`
+  if (known === 'error') return `${groups}<p class="notice">Le catalogue n'a pas répondu. Vérifiez la connexion. <button class="filebtn" data-act="retry-catalog">Réessayer</button></p>`
+  const have = new Set(all.map(o => o.ref).filter(Boolean))
+  const missing = known.items.filter(item => !have.has(item.ref) && matches(item))
+  const owned = known.items.filter(item => all.some(o => o.read && o.ref === item.ref)).length
+  const line = layout === 'mosaique'
+    ? item => `<button class="book-tile missing" data-act="catalog-item" data-id="${esc(item.ref)}">${cover({ ...item, cover: known.photos[item.file] }, set.color)}<b>${esc(item.title)}</b><span class="muted">${esc(item.detail)}</span></button>`
+    : item => `<div class="row missing"><button class="open" data-act="catalog-item" data-id="${esc(item.ref)}">${cover({ ...item, cover: known.photos[item.file] }, set.color)}<span class="text"><b>${esc(item.title)}</b><span class="muted">${esc(item.detail)}</span></span></button></div>`
+  const rows = missing.slice(0, known.shown).map(line).join('')
+  return `<div class="count"><span>${owned} sur ${known.items.length}</span></div>${groups}
+    ${missing.length ? `<section><h2>Je ne l'ai pas <span class="muted">${missing.length}</span></h2><p class="muted">Touchez une ligne pour l'ajouter.</p>${layout === 'mosaique' ? `<div class="mosaic">${rows}</div>` : rows}
+    ${missing.length > known.shown ? '<div class="stackv"><button class="secondary" data-act="more-items">Afficher la suite</button></div>' : ''}</section>`
+    : groups ? '' : '<div class="empty"><b>Aucun résultat</b><p>Rien ne correspond à cette recherche.</p></div>'}
+    <p class="muted">Catalogue et photos : ${set.catalog.source === 'funko' ? 'Funko Wiki' : 'The Monsters Wiki'} (Fandom).</p>`
+}
+
+// ---------- Catalogues (Funko Pop, POP MART) ----------
+
+const catalogs = new Map()
+const showCatalog = id => { if (tab === 'collections' && openCollection === id && $('#results')) $('#results').innerHTML = results() }
+async function loadCatalog(set) {
+  if (catalogs.has(set.id)) return
+  catalogs.set(set.id, 'loading')
+  try {
+    const items = await collectionItems(set.catalog)
+    const known = { items, photos: {}, shown: 60 }
+    catalogs.set(set.id, known)
+    showCatalog(set.id)
+    known.photos = await pictures(set.catalog.source, items.map(item => item.file)).catch(error => { console.warn(error); return {} })
+  } catch (error) {
+    console.warn(error)
+    catalogs.set(set.id, 'error')
+  }
+  showCatalog(set.id)
+}
+
+/** Objet du catalogue touché : « Je l'ai » ou « Je le veux ». */
+async function addCatalogItem(ref) {
+  const set = rubriques.find(r => r.id === openCollection)
+  const known = catalogs.get(openCollection)
+  const item = known?.items?.find(i => i.ref === ref)
+  if (!set || !item) return
+  const photo = known.photos[item.file] || ''
+  const choice = await openSheet($('#sheet'), `<div class="bar"><button data-close>Fermer</button></div>
+    <div class="hero">${cover({ ...item, cover: photo }, set.color)}<b>${esc(item.title)}</b><span class="muted">${esc(item.detail)}</span></div>
+    <div class="stackv"><button class="primary" data-choice="have">Je l'ai</button><button class="secondary" data-choice="want">Je le veux</button></div>`,
+  close => { document.querySelectorAll('#sheet [data-choice]').forEach(button => { button.onclick = () => close(button.dataset.choice) }) })
+  if (!choice) return
+  await saveBook({ ...blankBook(), type: 'objet', title: item.title, notes: item.detail, year: item.year, cover: photo, read: choice === 'have', rubrique: set.id, ref })
+  if (photo) keepCover(photo)
+  toast(choice === 'have' ? 'Ajouté à votre collection' : 'Ajouté à « Je le veux »')
+}
+
+/** Cherche une collection dans les catalogues, ou en crée une vide. */
+async function addCollection() {
+  const picked = await openSheet($('#sheet'), `${bar('Ajouter une collection')}
+    <div class="finder"><input type="search" id="find-text" placeholder="Funko Pop One Piece, Labubu…" aria-label="Chercher une collection" autocomplete="off" enterkeyhint="search"><button type="button" class="secondary" id="find-go">Chercher</button></div>
+    <div class="chips">${['Funko Pop', 'Pop Mart Labubu'].map(text => `<button type="button" class="chip" data-try="${text}">${text}</button>`).join('')}</div>
+    <div id="found" role="status"></div>
+    <div class="stackv"><button type="button" class="secondary" data-empty>Créer une collection vide</button></div>`,
+  close => {
+    const field = $('#find-text')
+    const box = $('#found')
+    let run = 0
+    const attempt = async (load, show) => {
+      const current = ++run
+      box.innerHTML = '<p class="muted">Recherche… Cela peut prendre quelques secondes.</p>'
+      try {
+        const answer = await load()
+        if (current === run && box.isConnected) await show(answer, () => current === run && box.isConnected)
+      } catch (error) {
+        console.warn(error)
+        if (current === run) box.innerHTML = "<p>La recherche n'a pas répondu. Vérifiez la connexion et réessayez.</p>"
+      }
+    }
+    const list = async (found, alive) => {
+      const draw = photos => { box.innerHTML = found.map((set, index) => `<button type="button" class="hit" data-index="${index}">${photos[set.file] ? `<img class="figure" src="${esc(photos[set.file])}" alt="" loading="lazy">` : '<span class="noimg"></span>'}<span><b>${esc(set.name)}</b>
+        <span>${esc([plural(set.count, 'objet'), set.hits.length && `dont ${set.hits.slice(0, 2).join(', ')}${set.hits.length > 2 ? '…' : ''}`].filter(Boolean).join(' · '))}</span></span></button>`).join('') }
+      draw({})
+      box.onclick = event => {
+        const set = found[event.target.closest('button')?.dataset.index]
+        if (set) close(set)
+      }
+      const photos = {}
+      for (const source of new Set(found.map(set => set.source))) Object.assign(photos, await pictures(source, found.filter(set => set.source === source).map(set => set.file)).catch(() => ({})))
+      if (alive()) { const top = box.scrollTop; draw(photos); box.scrollTop = top }
+    }
+    const go = () => {
+      const text = field.value.trim()
+      if (text.length < 2) return
+      field.blur()
+      attempt(() => searchCollections(text), ({ lines, found, onlyMart }, alive) => {
+        if (lines) {
+          box.innerHTML = `<p class="muted">Choisissez une gamme, ou tapez une licence ou un personnage après « Funko Pop ».</p>${lines.map((line, index) => `<button type="button" data-index="${index}"><b>${esc(line)}</b></button>`).join('')}`
+          box.onclick = event => {
+            const line = lines[event.target.closest('button')?.dataset.index]
+            if (line) attempt(() => lineCollections(line), list)
+          }
+        } else if (found.length) return list(found, alive)
+        else box.innerHTML = `<p>Aucune collection trouvée. ${onlyMart ? 'Pour Pop Mart, seul l\'univers Labubu (The Monsters) est disponible.' : 'Essayez le titre en anglais.'} Vous pouvez aussi créer une collection vide et y ajouter vos objets avec une photo.</p>`
+      })
+    }
+    $('#find-go').onclick = go
+    field.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); go() } }
+    document.querySelectorAll('#sheet [data-try]').forEach(chip => { chip.onclick = () => { field.value = chip.dataset.try; go() } })
+    $('#sheet [data-empty]').onclick = () => close('empty')
+  })
+  if (!picked) return
+  if (picked === 'empty') {
+    const id = await editRubrique(null, 'objet')
+    if (id) actions.collection(id)
+    return
+  }
+  toast('Ajout de la collection…')
+  const catalog = await completeCatalog(picked.catalog).catch(() => picked.catalog)
+  const same = rubriquesFor('objet').find(r => r.catalog?.source === catalog.source && (catalog.series ? fold(r.catalog.series) === fold(catalog.series) : r.catalog.pages.join() === catalog.pages.join()))
+  const rubrique = same ?? { id: newId(), name: picked.name, color: 'teal', order: Math.max(-1, ...rubriques.map(r => r.order)) + 1, scope: 'objet', catalog }
+  if (!same) {
+    await commit({ rubriques: [rubrique] })
+    rubriques = [...rubriques, rubrique]
+  }
+  tab = lastTab = 'collections'
+  actions.collection(rubrique.id)
+  toast(same ? 'Vous avez déjà cette collection' : 'Collection ajoutée')
 }
 
 const needsInstall = () => /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone
@@ -355,8 +490,8 @@ const views = {
     const top = `<div class="top">${accountButton()}<h1>Collections</h1>${layoutButton()}
       <button class="icon" data-act="add" aria-label="Ajouter un objet">${icon('plus')}</button></div>`
     const chips = rubriqueChips('objet', '')
-    if (!all.length && !sets.length) return `${top}${chips}<div class="empty"><b>Aucune collection</b><p>Figurines, vinyles, cartes, jeux… Créez une rubrique, puis ajoutez-y vos objets avec une photo.</p></div>`
-    return `${top}${searchBox('Nom, rubrique, notes…')}${chips}<div id="results">${objectResults()}</div>`
+    if (!all.length && !sets.length) return `${top}${chips}<div class="empty"><b>Aucune collection</b><p>Figurines, vinyles, cartes, jeux… Cherchez une collection Funko Pop ou Labubu, ou créez la vôtre avec vos photos.</p><button class="primary" data-act="add-collection">Ajouter une collection</button></div>`
+    return `${top}${searchBox('Nom, rubrique, notes…')}${chips}<div class="stackv add-set"><button class="secondary" data-act="add-collection">Ajouter une collection</button></div><div id="results">${objectResults()}</div>`
   },
 
   films: () => { setTimeout(refreshFilms, 300); return mediaView('Mes films', 'film') },
@@ -572,7 +707,7 @@ function stats() {
 }
 
 function results() {
-  if (tab === 'collections') return objectResults()
+  if (tab === 'collections') return openCollection ? collectionResults(openCollection) : objectResults()
   const type = TYPES[tab] ?? ''
   if (!books.some(b => typeOf(b) === type)) return type
     ? `<div class="empty"><b>Aucun${type === 'tv' ? 'e série' : ' film'} pour l'instant</b><p>Touchez + en haut pour chercher ${type === 'tv' ? 'une série par son titre' : 'un film par son titre'}. L'affiche est ajoutée quand elle est trouvée.</p><button class="primary" data-act="add">Ajouter ${type === 'tv' ? 'une série' : 'un film'}</button></div>`
@@ -647,7 +782,7 @@ const ask = (title, text, action, danger = true) => openSheet($('#top-sheet'), `
 const option = (value, label, current) => `<option value="${esc(value)}" ${value === current ? 'selected' : ''}>${esc(label)}</option>`
 
 const blankBook = () => ({ id: newId(), title: '', authors: '', series: '', volume: '', publisher: '', year: '', isbn: '', notes: '',
-  cover: '', read: false, rubrique: '', borrower: '', loanDate: '', type: '', added: Date.now(), seriesTotal: '',
+  cover: '', read: false, rubrique: '', borrower: '', loanDate: '', type: '', added: Date.now(), seriesTotal: '', ref: '',
   // Films : date de visionnage. Séries : épisodes vus et résumé tiré de TVmaze.
   seenDate: '', wikidata: '', release: '', tvmaze: '', seen: [], aired: 0, nextKey: '', nextLabel: '', upcoming: '', upcomingLabel: '', ended: false, lastSeen: 0 })
 
@@ -1361,7 +1496,8 @@ function cleanBook(b) {
     aired: Number(b.aired) || 0, ended: b.ended === true, lastSeen: Number(b.lastSeen) || 0 }
 }
 const cleanRubrique = r => ({ id: String(r.id), name: String(r.name), color: r.color in COLORS ? r.color : 'teal', order: Number(r.order) || 0,
-  ...(SCOPES.includes(r.scope) ? { scope: r.scope } : {}) })
+  ...(SCOPES.includes(r.scope) ? { scope: r.scope } : {}),
+  ...(['funko', 'popmart'].includes(r.catalog?.source) && Array.isArray(r.catalog.pages) ? { catalog: { source: r.catalog.source, pages: r.catalog.pages.map(String), series: String(r.catalog.series ?? '') } } : {}) })
 
 async function importBackup(file) {
   let data
@@ -1616,6 +1752,10 @@ const actions = {
   'series-total': editSeriesTotal,
   buy: addMissing,
   collection: id => { openCollection = id; search = ''; render(); scrollTo(0, 0) },
+  'add-collection': addCollection,
+  'catalog-item': addCatalogItem,
+  'retry-catalog': () => { catalogs.delete(openCollection); render() },
+  'more-items': () => { catalogs.get(openCollection).shown += 60; showCatalog(openCollection) },
   'edit-rubrique': id => editRubrique(rubriques.find(r => r.id === id)),
   export: exportBackup,
   signup: () => accountForm(true),

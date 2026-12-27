@@ -27,6 +27,7 @@ En ligne : https://lord-charly.github.io/ma-biblio/ (GitHub Pages, branche `main
 | `scanner.js` | Scan des codes-barres |
 | `media.js` | Films : Wikipédia FR, affiches de Wikipédia en anglais (iTunes en secours), dates de sortie Wikidata |
 | `tv.js` | Séries et épisodes : TVmaze |
+| `catalog.js` | Catalogues de collections : Funko Wiki et The Monsters Wiki (Labubu), par l'API de Fandom |
 | `sw.js` | Hors ligne et réception des notifications |
 | `firestore.rules` | Copie des règles Firestore |
 | `robot/notify.mjs` | Robot des notifications |
@@ -52,7 +53,7 @@ Livres, films et séries sont dans le même stockage ; films, séries et objets 
 
 - Onglets : Livres, Collections, scan, Films, Séries TV. Compte en haut à gauche. Pas d'onglet Prêts.
 - Livres : une ligne par série (progression, tomes manquants, page de la série listant chaque tome : lu, pas encore lu, pas acheté ; nombre de tomes parus facultatif, champ `seriesTotal` copié sur chaque tome) et une ligne par livre seul. Une recherche affiche les livres un par un.
-- Collections : objets (figurines, vinyles…) avec photo, rangés dans des rubriques créées par l'utilisateur, « Ma collection » / « Je le veux ». Ce sont des éléments `type: 'objet'` ; leur rubrique a `scope: 'objet'`.
+- Collections : objets (figurines, vinyles…) avec photo, rangés dans des rubriques créées par l'utilisateur, « Ma collection » / « Je le veux ». Ce sont des éléments `type: 'objet'` ; leur rubrique a `scope: 'objet'`. « Ajouter une collection » cherche dans les catalogues ; la rubrique garde alors `catalog` (source, pages, série) et chaque objet ajouté garde `ref`, ce qui permet de lister « Je ne l'ai pas ». Pas de base gratuite trouvée pour les autres personnages POP MART.
 - Rubriques : chaque onglet a les siennes (livres sans `scope`, `'film'`, `'tv'`, `'objet'`), avec un bouton « + Rubrique » en haut ; toucher la pastille choisie la modifie. Toutes sont aussi gérées dans Compte.
 - Tomes pas achetés : titre par Wikidata, couverture par la BnF, un tome à la fois (la BnF bloque les demandes trop rapprochées).
 - Livres : glisser à droite supprime, glisser à gauche marque lu ou non lu. Pas de pastille ni de coche dans la liste.
