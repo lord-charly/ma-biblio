@@ -17,7 +17,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '25'
+const VERSION = '26'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -35,7 +35,8 @@ const WORDS = {
   tv: { one: 'série', the: 'la série', this: 'cette série', read: 'vu', reading: 'visionnage' },
   objet: { one: 'objet', the: "l'objet", this: 'cet objet', read: 'possédé', reading: '' },
 }
-const CATALOGS = { funko: 'Funko Wiki (Fandom)', popmart: 'The Monsters Wiki (Fandom)', monchhichi: 'monchhichi.eu' }
+const CATALOGS = { funko: 'Funko Wiki (Fandom)', popmart: 'The Monsters Wiki (Fandom)', monchhichi: 'monchhichi.eu',
+  lego: 'Rebrickable', reaction: 'super7.com', kenner: 'wikis de Fandom', mattel: 'wikis de Fandom' }
 const catalogs = new Map()
 // Chaque onglet a ses rubriques : livres (sans scope), films (« film »), séries TV (« tv ») et objets (« objet »).
 const SCOPES = ['film', 'tv', 'objet']
@@ -352,7 +353,7 @@ function collectionResults(id) {
     <p class="muted">Catalogue et photos : ${CATALOGS[set.catalog.source]}.</p>`
 }
 
-// ---------- Catalogues (Funko Pop, POP MART, Monchhichi) ----------
+// ---------- Catalogues (Funko Pop, POP MART, Monchhichi, LEGO, Kenner, ReAction, Mattel) ----------
 
 const showCatalog = id => { if (tab === 'collections' && openCollection === id && $('#results')) $('#results').innerHTML = results() }
 async function loadCatalog(set) {
@@ -391,8 +392,8 @@ async function addCatalogItem(ref) {
 /** Cherche une collection dans les catalogues, ou en crée une vide. */
 async function addCollection() {
   const picked = await openSheet($('#sheet'), `${bar('Ajouter une collection')}
-    <div class="finder"><input type="search" id="find-text" placeholder="Funko Pop One Piece, Labubu…" aria-label="Chercher une collection" autocomplete="off" enterkeyhint="search"><button type="button" class="secondary" id="find-go">Chercher</button></div>
-    <div class="chips">${['Funko Pop', 'Pop Mart Labubu', 'Monchhichi'].map(text => `<button type="button" class="chip" data-try="${text}">${text}</button>`).join('')}</div>
+    <div class="finder"><input type="search" id="find-text" placeholder="LEGO Star Wars, Funko Pop…" aria-label="Chercher une collection" autocomplete="off" enterkeyhint="search"><button type="button" class="secondary" id="find-go">Chercher</button></div>
+    <div class="chips">${['Funko Pop', 'Pop Mart Labubu', 'Monchhichi', 'LEGO', 'Kenner', 'ReAction', 'Mattel'].map(text => `<button type="button" class="chip" data-try="${text}">${text}</button>`).join('')}</div>
     <div id="found" role="status"></div>
     <div class="stackv"><button type="button" class="secondary" data-empty>Créer une collection vide</button></div>`,
   close => {
@@ -412,7 +413,7 @@ async function addCollection() {
     }
     const list = async (found, alive) => {
       const draw = photos => { box.innerHTML = found.map((set, index) => `<button type="button" class="hit" data-index="${index}">${photos[set.file] ? `<img class="figure" src="${esc(photos[set.file])}" alt="" loading="lazy">` : '<span class="noimg"></span>'}<span><b>${esc(set.name)}</b>
-        <span>${esc([plural(set.count, 'objet'), set.hits.length && `dont ${set.hits.slice(0, 2).join(', ')}${set.hits.length > 2 ? '…' : ''}`].filter(Boolean).join(' · '))}</span></span></button>`).join('') }
+        <span>${esc([set.count > 0 && plural(set.count, 'objet'), set.hits.length && `dont ${set.hits.slice(0, 2).join(', ')}${set.hits.length > 2 ? '…' : ''}`].filter(Boolean).join(' · '))}</span></span></button>`).join('') }
       draw({})
       box.onclick = event => {
         const set = found[event.target.closest('button')?.dataset.index]
@@ -426,9 +427,9 @@ async function addCollection() {
       const text = field.value.trim()
       if (text.length < 2) return
       field.blur()
-      attempt(() => searchCollections(text), ({ lines, found, onlyMart }, alive) => {
+      attempt(() => searchCollections(text), ({ lines, hint, found, onlyMart }, alive) => {
         if (lines) {
-          box.innerHTML = `<p class="muted">Choisissez une gamme, ou tapez une licence ou un personnage après « Funko Pop ».</p>${lines.map((line, index) => `<button type="button" data-index="${index}"><b>${esc(line)}</b></button>`).join('')}`
+          box.innerHTML = `<p class="muted">${hint ?? 'Choisissez une gamme, ou tapez une licence ou un personnage après « Funko Pop ».'}</p>${lines.map((line, index) => `<button type="button" data-index="${index}"><b>${esc(line)}</b></button>`).join('')}`
           box.onclick = event => {
             const line = lines[event.target.closest('button')?.dataset.index]
             if (line) attempt(() => lineCollections(line), list)
@@ -491,7 +492,7 @@ const views = {
     const top = `<div class="top">${accountButton()}<h1>Collections</h1>${layoutButton()}
       <button class="icon" data-act="add" aria-label="Ajouter un objet">${icon('plus')}</button></div>`
     const chips = rubriqueChips('objet', '')
-    if (!all.length && !sets.length) return `${top}${chips}<div class="empty"><b>Aucune collection</b><p>Figurines, vinyles, cartes, jeux… Cherchez une collection Funko Pop, Labubu ou Monchhichi, ou créez la vôtre avec vos photos.</p><button class="primary" data-act="add-collection">Ajouter une collection</button></div>`
+    if (!all.length && !sets.length) return `${top}${chips}<div class="empty"><b>Aucune collection</b><p>Figurines, vinyles, cartes, jeux… Cherchez une collection LEGO, Funko Pop, Labubu, Monchhichi, Kenner, ReAction ou Mattel, ou créez la vôtre avec vos photos.</p><button class="primary" data-act="add-collection">Ajouter une collection</button></div>`
     return `${top}${searchBox('Nom, rubrique, notes…')}${chips}<div class="stackv add-set"><button class="secondary" data-act="add-collection">Ajouter une collection</button></div><div id="results">${objectResults()}</div>`
   },
 

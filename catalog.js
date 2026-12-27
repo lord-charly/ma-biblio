@@ -1,22 +1,24 @@
 // Catalogues de collections, sans clé : listes Funko Pop! (Funko Wiki), Labubu de POP MART (The Monsters Wiki) et Monchhichi (site officiel européen).
+// Les marques (LEGO, ReAction, Kenner, Mattel) sont dans brands.js.
+import { isBrand, isMattelLine, mattelLine, searchBrand, brandItems } from './brands.js'
 const WIKIS = { funko: 'funko', popmart: 'labubu' }
 
 /** Une panne passagère du wiki est courante : on réessaie une fois. */
-async function api(source, params) {
+export async function api(source, params) {
   try { return await ask(source, params) } catch {
     await new Promise(resolve => setTimeout(resolve, 900))
     return ask(source, params)
   }
 }
 async function ask(source, params) {
-  const response = await fetch(`https://${WIKIS[source]}.fandom.com/api.php?${new URLSearchParams({ format: 'json', formatversion: 2, origin: '*', ...params })}`)
+  const response = await fetch(`https://${WIKIS[source] ?? source}.fandom.com/api.php?${new URLSearchParams({ format: 'json', formatversion: 2, origin: '*', ...params })}`)
   if (!response.ok) throw new Error(`Catalogue : ${response.status}`)
   const data = await response.json()
   if (data.error) throw new Error(`Catalogue : ${data.error.code}`)
   return data
 }
 
-const fold = text => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+export const fold = text => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 /** Texte simple d'un passage de wiki. */
 export function plain(text) {
   const box = document.createElement('textarea')
@@ -25,10 +27,10 @@ export function plain(text) {
     .replace(/\{\{[^}]*\}\}/g, '').replace(/'{2,}/g, '')
   return box.value.replace(/\s+/g, ' ').trim()
 }
-const fileOf = text => text.match(/\[\[(?:File|Image):\s*([^\]|]+)/i)?.[1].trim() ?? ''
+export const fileOf = text => text.match(/\[\[(?:File|Image):\s*([^\]|]+)/i)?.[1].trim() ?? ''
 
-/** Tableaux d'une page de wiki : [{ colonne: contenu }], cellules fusionnées en hauteur comprises. */
-function tables(wikitext) {
+/** Tableaux d'une page de wiki : [{ colonne: contenu }], cellules fusionnées en hauteur comprises. « marked » : les titres sont les lignes faites de « ! ». */
+export function tables(wikitext, marked = false) {
   const rows = []
   for (const [, body] of wikitext.matchAll(/^\{\|[^\n]*\n([\s\S]*?)^\|\}/gm)) {
     let heads = null
@@ -41,6 +43,7 @@ function tables(wikitext) {
         else if (cells.length) cells[cells.length - 1] += `\n${line}`
       }
       if (!cells.length) continue
+      const isHead = marked && cells.length > 1 && !/^\|(?!\+)/m.test(part)
       const row = []
       for (let i = 0; cells.length || spans[i]; i++) {
         if (spans[i]) { row[i] = spans[i].text; if (!--spans[i].left) spans[i] = null; continue }
@@ -52,14 +55,14 @@ function tables(wikitext) {
         if (down > 1) spans[i] = { text, left: down - 1 }
       }
       const names = row.map(cell => fold(plain(cell)))
-      if (names.some(name => /^image/.test(name)) || (!heads && names.some(name => /^(series|release year)/.test(name)))) { heads = names; spans = []; continue }
+      if (marked ? isHead : names.some(name => /^image/.test(name)) || (!heads && names.some(name => /^(series|release year)/.test(name)))) { heads = names; spans = []; continue }
       if (heads) rows.push(Object.fromEntries(heads.map((head, i) => [head, row[i] ?? ''])))
     }
   }
   return rows
 }
 
-const column = (row, pattern) => Object.entries(row).find(([head]) => pattern.test(head))?.[1] ?? ''
+export const column = (row, pattern) => Object.entries(row).find(([head]) => pattern.test(head))?.[1] ?? ''
 
 /** Figurines d'une gamme Funko : [{ number, title, file, year, series }]. */
 export function funkoRows(wikitext) {
@@ -109,7 +112,7 @@ export function monsterSets(pages) {
 
 // Chaque liste n'est demandée qu'une fois par ouverture de l'app ; une erreur n'est pas gardée.
 const kept = new Map()
-const once = (key, load) => {
+export const once = (key, load) => {
   if (!kept.has(key)) kept.set(key, load().catch(error => { kept.delete(key); throw error }))
   return kept.get(key)
 }
@@ -157,7 +160,7 @@ const linesWith = async (text, loose = false) => {
 }
 
 // Un mot peut être collé dans le catalogue ou dans la recherche : « Spider-Man », « spiderman ».
-const says = (text, terms) => { const spaced = fold(text); const tight = spaced.replace(/ /g, ''); return terms.every(t => spaced.includes(t) || tight.includes(t)) }
+export const says = (text, terms) => { const spaced = fold(text); const tight = spaced.replace(/ /g, ''); return terms.every(t => spaced.includes(t) || tight.includes(t)) }
 /** Lignes sans doublon, chacune avec sa référence ; deux variantes du même numéro se distinguent par leur photo. */
 function withRefs(source, rows) {
   const seen = new Map()
@@ -186,6 +189,7 @@ const describe = set => ({ source: set.source, name: set.source === 'funko' ? `F
 
 /** Séries d'une gamme Funko, les plus grandes d'abord. */
 export async function lineCollections(page) {
+  if (isMattelLine(page)) return mattelLine(page)
   return group(await funkoLine(page), []).sort((a, b) => b.items.length - a.items.length).map(describe)
 }
 
@@ -205,7 +209,7 @@ async function monsterSearch(terms) {
 }
 
 /** Titre anglais d'une licence tapée en français : « La Reine des neiges » → « Frozen ». */
-async function englishNames(text) {
+export async function englishNames(text) {
   const response = await fetch(`https://www.wikidata.org/w/api.php?${new URLSearchParams({ action: 'wbsearchentities', search: text, language: 'fr', uselang: 'en', limit: 5, format: 'json', origin: '*' })}`)
   if (!response.ok) return []
   const names = (await response.json()).search.map(e => e.display?.label?.value ?? e.label ?? '').map(name => name.replace(/ \(.*\)$/, ''))
@@ -222,6 +226,8 @@ export async function searchCollections(text) {
     const hits = terms.length ? items.map(i => i.title).filter(t => says(t, terms)) : []
     return { found: [describe({ source: 'monchhichi', page: 'Monchhichi', name: 'Monchhichi', items, hits, named: !hits.length })] }
   }
+  const brand = await searchBrand(all)
+  if (brand) return brand
   const wantsFunko = /\bfunko\b/.test(all)
   const rest = all.replace(/\b(pop ?mart|the monsters|labubu|funko|pops?|figurines?|collections?)\b/g, ' ').replace(/\s+/g, ' ').trim()
   if (!rest) return wantsMart ? { found: await monsterSearch([]) } : { lines: (await funkoLines()).filter(t => t !== 'Pop! ConventionExclusive.com') }
@@ -256,6 +262,7 @@ export async function completeCatalog(catalog) {
 export async function collectionItems(catalog) {
   const rows = catalog.source === 'funko'
     ? (await Promise.all(catalog.pages.map(funkoLine))).flat().filter(row => seriesKey(row.series) === seriesKey(catalog.series))
+    : isBrand(catalog.source) ? await brandItems(catalog)
     : catalog.source === 'monchhichi' ? await monchhichis()
     : (await monsters()).filter(set => catalog.pages.includes(set.page)).flatMap(set => set.items)
   return withRefs(catalog.source, rows).map(row => ({ ref: row.ref, title: row.title, file: row.file, year: row.year,
@@ -267,7 +274,16 @@ const urls = new Map()
 export async function pictures(source, files) {
   const name = file => { const text = file.replace(/_/g, ' ').trim(); return text[0].toUpperCase() + text.slice(1) }
   const wanted = [...new Set(files.filter(Boolean))]
-  if (!WIKIS[source]) return Object.fromEntries(wanted.map(file => [file, file]))
+  if (source === 'kenner' || source === 'mattel') {
+    // Ces marques puisent dans plusieurs wikis : la photo s'écrit « wiki:fichier ».
+    const wikis = Map.groupBy ? Map.groupBy(wanted, file => file.split(':')[0]) : wanted.reduce((map, file) => map.set(file.split(':')[0], [...(map.get(file.split(':')[0]) ?? []), file]), new Map())
+    const parts = await Promise.all([...wikis].map(async ([wiki, list]) => {
+      const found = await pictures(wiki, list.map(file => file.slice(wiki.length + 1)))
+      return Object.entries(found).map(([file, url]) => [`${wiki}:${file}`, url])
+    }))
+    return Object.fromEntries(parts.flat())
+  }
+  if (['lego', 'reaction', 'monchhichi'].includes(source)) return Object.fromEntries(wanted.map(file => [file, file]))
   const missing = wanted.filter(file => !urls.has(`${source}/${file}`))
   const groups = []
   for (let i = 0; i < missing.length; i += 50) groups.push(missing.slice(i, i + 50))
