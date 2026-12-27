@@ -17,7 +17,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '24'
+const VERSION = '25'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -35,6 +35,8 @@ const WORDS = {
   tv: { one: 'série', the: 'la série', this: 'cette série', read: 'vu', reading: 'visionnage' },
   objet: { one: 'objet', the: "l'objet", this: 'cet objet', read: 'possédé', reading: '' },
 }
+const CATALOGS = { funko: 'Funko Wiki (Fandom)', popmart: 'The Monsters Wiki (Fandom)', monchhichi: 'monchhichi.eu' }
+const catalogs = new Map()
 // Chaque onglet a ses rubriques : livres (sans scope), films (« film »), séries TV (« tv ») et objets (« objet »).
 const SCOPES = ['film', 'tv', 'objet']
 const scopeOf = type => SCOPES.includes(type) ? type : ''
@@ -347,12 +349,11 @@ function collectionResults(id) {
     ${missing.length ? `<section><h2>Je ne l'ai pas <span class="muted">${missing.length}</span></h2><p class="muted">Touchez une ligne pour l'ajouter.</p>${layout === 'mosaique' ? `<div class="mosaic">${rows}</div>` : rows}
     ${missing.length > known.shown ? '<div class="stackv"><button class="secondary" data-act="more-items">Afficher la suite</button></div>' : ''}</section>`
     : groups ? '' : '<div class="empty"><b>Aucun résultat</b><p>Rien ne correspond à cette recherche.</p></div>'}
-    <p class="muted">Catalogue et photos : ${set.catalog.source === 'funko' ? 'Funko Wiki' : 'The Monsters Wiki'} (Fandom).</p>`
+    <p class="muted">Catalogue et photos : ${CATALOGS[set.catalog.source]}.</p>`
 }
 
-// ---------- Catalogues (Funko Pop, POP MART) ----------
+// ---------- Catalogues (Funko Pop, POP MART, Monchhichi) ----------
 
-const catalogs = new Map()
 const showCatalog = id => { if (tab === 'collections' && openCollection === id && $('#results')) $('#results').innerHTML = results() }
 async function loadCatalog(set) {
   if (catalogs.has(set.id)) return
@@ -391,7 +392,7 @@ async function addCatalogItem(ref) {
 async function addCollection() {
   const picked = await openSheet($('#sheet'), `${bar('Ajouter une collection')}
     <div class="finder"><input type="search" id="find-text" placeholder="Funko Pop One Piece, Labubu…" aria-label="Chercher une collection" autocomplete="off" enterkeyhint="search"><button type="button" class="secondary" id="find-go">Chercher</button></div>
-    <div class="chips">${['Funko Pop', 'Pop Mart Labubu'].map(text => `<button type="button" class="chip" data-try="${text}">${text}</button>`).join('')}</div>
+    <div class="chips">${['Funko Pop', 'Pop Mart Labubu', 'Monchhichi'].map(text => `<button type="button" class="chip" data-try="${text}">${text}</button>`).join('')}</div>
     <div id="found" role="status"></div>
     <div class="stackv"><button type="button" class="secondary" data-empty>Créer une collection vide</button></div>`,
   close => {
@@ -490,7 +491,7 @@ const views = {
     const top = `<div class="top">${accountButton()}<h1>Collections</h1>${layoutButton()}
       <button class="icon" data-act="add" aria-label="Ajouter un objet">${icon('plus')}</button></div>`
     const chips = rubriqueChips('objet', '')
-    if (!all.length && !sets.length) return `${top}${chips}<div class="empty"><b>Aucune collection</b><p>Figurines, vinyles, cartes, jeux… Cherchez une collection Funko Pop ou Labubu, ou créez la vôtre avec vos photos.</p><button class="primary" data-act="add-collection">Ajouter une collection</button></div>`
+    if (!all.length && !sets.length) return `${top}${chips}<div class="empty"><b>Aucune collection</b><p>Figurines, vinyles, cartes, jeux… Cherchez une collection Funko Pop, Labubu ou Monchhichi, ou créez la vôtre avec vos photos.</p><button class="primary" data-act="add-collection">Ajouter une collection</button></div>`
     return `${top}${searchBox('Nom, rubrique, notes…')}${chips}<div class="stackv add-set"><button class="secondary" data-act="add-collection">Ajouter une collection</button></div><div id="results">${objectResults()}</div>`
   },
 
@@ -1497,7 +1498,7 @@ function cleanBook(b) {
 }
 const cleanRubrique = r => ({ id: String(r.id), name: String(r.name), color: r.color in COLORS ? r.color : 'teal', order: Number(r.order) || 0,
   ...(SCOPES.includes(r.scope) ? { scope: r.scope } : {}),
-  ...(['funko', 'popmart'].includes(r.catalog?.source) && Array.isArray(r.catalog.pages) ? { catalog: { source: r.catalog.source, pages: r.catalog.pages.map(String), series: String(r.catalog.series ?? '') } } : {}) })
+  ...(r.catalog?.source in CATALOGS && Array.isArray(r.catalog.pages) ? { catalog: { source: r.catalog.source, pages: r.catalog.pages.map(String), series: String(r.catalog.series ?? '') } } : {}) })
 
 async function importBackup(file) {
   let data

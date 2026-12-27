@@ -1,4 +1,4 @@
-// Catalogues de collections, sans clé : listes Funko Pop! (Funko Wiki) et Labubu de POP MART (The Monsters Wiki).
+// Catalogues de collections, sans clé : listes Funko Pop! (Funko Wiki), Labubu de POP MART (The Monsters Wiki) et Monchhichi (site officiel européen).
 const WIKIS = { funko: 'funko', popmart: 'labubu' }
 
 /** Une panne passagère du wiki est courante : on réessaie une fois. */
@@ -125,6 +125,24 @@ const monsters = () => once('labubu', async () => {
   return monsterSets(answers.flatMap(a => a.query.pages).map(p => ({ title: p.title, text: p.revisions?.[0]?.slots?.main?.content ?? '' })))
 })
 
+const monchhichis = () => once('monchhichi', async () => {
+  const get = async path => {
+    const response = await fetch(`https://monchhichi.eu/wp-json/wp/v2/${path}`)
+    if (!response.ok) throw new Error(`Monchhichi : ${response.status}`)
+    return response.json()
+  }
+  const [posts, categories] = await Promise.all([get('posts?per_page=100&_fields=id,title,categories,_links,_embedded&_embed=wp:featuredmedia'), get('categories?per_page=100&_fields=id,name')])
+  const sizes = new Map(categories.map(c => [c.id, c.name.match(/^(\d+) CM/i)?.[1]]))
+  return posts.map(post => {
+    const photo = post._embedded?.['wp:featuredmedia']?.[0]
+    const size = post.categories.map(id => sizes.get(id)).find(Boolean)
+    // La référence du fabricant est au début du nom de la photo.
+    const code = photo?.source_url?.match(/\/(\d{6})[^/]*$/)?.[1] ?? ''
+    return { number: code || String(post.id), title: plain(post.title.rendered), year: '', series: 'Monchhichi',
+      file: photo?.media_details?.sizes?.medium?.source_url ?? photo?.source_url ?? '', detail: [size && `${size} cm`, code && `réf. ${code}`].filter(Boolean).join(' · ') || 'Monchhichi' }
+  }).sort((a, b) => a.title.localeCompare(b.title))
+})
+
 // « Stranger Things (Series 1) » et « Stranger Things » vont ensemble.
 const seriesName = text => text.replace(/\s*\(series \d+\)$/i, '')
 const seriesKey = text => fold(seriesName(text))
@@ -198,6 +216,12 @@ async function englishNames(text) {
 export async function searchCollections(text) {
   const all = fold(text)
   const wantsMart = /\b(pop ?mart|labubu|the monsters)\b/.test(all)
+  if (/\bmonc?h+ic+h+is?\b/.test(all) || all === 'kiki') {
+    const terms = all.replace(/\bmonc?h+ic+h+is?\b|\bkiki\b|\b(figurines?|poupees?|peluches?|collections?)\b/g, ' ').trim().split(/\s+/).filter(Boolean)
+    const items = await monchhichis()
+    const hits = terms.length ? items.map(i => i.title).filter(t => says(t, terms)) : []
+    return { found: [describe({ source: 'monchhichi', page: 'Monchhichi', name: 'Monchhichi', items, hits, named: !hits.length })] }
+  }
   const wantsFunko = /\bfunko\b/.test(all)
   const rest = all.replace(/\b(pop ?mart|the monsters|labubu|funko|pops?|figurines?|collections?)\b/g, ' ').replace(/\s+/g, ' ').trim()
   if (!rest) return wantsMart ? { found: await monsterSearch([]) } : { lines: (await funkoLines()).filter(t => t !== 'Pop! ConventionExclusive.com') }
@@ -232,9 +256,10 @@ export async function completeCatalog(catalog) {
 export async function collectionItems(catalog) {
   const rows = catalog.source === 'funko'
     ? (await Promise.all(catalog.pages.map(funkoLine))).flat().filter(row => seriesKey(row.series) === seriesKey(catalog.series))
+    : catalog.source === 'monchhichi' ? await monchhichis()
     : (await monsters()).filter(set => catalog.pages.includes(set.page)).flatMap(set => set.items)
   return withRefs(catalog.source, rows).map(row => ({ ref: row.ref, title: row.title, file: row.file, year: row.year,
-    detail: [row.line ? `${row.line}${row.number ? ` n° ${row.number}` : ''}` : 'POP MART', row.year].filter(Boolean).join(' · ') }))
+    detail: row.detail || [row.line ? `${row.line}${row.number ? ` n° ${row.number}` : ''}` : 'POP MART', row.year].filter(Boolean).join(' · ') }))
 }
 
 const urls = new Map()
@@ -242,6 +267,7 @@ const urls = new Map()
 export async function pictures(source, files) {
   const name = file => { const text = file.replace(/_/g, ' ').trim(); return text[0].toUpperCase() + text.slice(1) }
   const wanted = [...new Set(files.filter(Boolean))]
+  if (!WIKIS[source]) return Object.fromEntries(wanted.map(file => [file, file]))
   const missing = wanted.filter(file => !urls.has(`${source}/${file}`))
   const groups = []
   for (let i = 0; i < missing.length; i += 50) groups.push(missing.slice(i, i + 50))

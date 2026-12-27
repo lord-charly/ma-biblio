@@ -27,7 +27,7 @@ En ligne : https://lord-charly.github.io/ma-biblio/ (GitHub Pages, branche `main
 | `scanner.js` | Scan des codes-barres |
 | `media.js` | Films : Wikipédia FR, affiches de Wikipédia en anglais (iTunes en secours), dates de sortie Wikidata |
 | `tv.js` | Séries et épisodes : TVmaze |
-| `catalog.js` | Catalogues de collections : Funko Wiki et The Monsters Wiki (Labubu), par l'API de Fandom |
+| `catalog.js` | Catalogues de collections : Funko Wiki et The Monsters Wiki (Labubu), par l'API de Fandom ; Monchhichi par l'API WordPress du site officiel monchhichi.eu |
 | `sw.js` | Hors ligne et réception des notifications |
 | `firestore.rules` | Copie des règles Firestore |
 | `robot/notify.mjs` | Robot des notifications |
