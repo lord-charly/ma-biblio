@@ -17,7 +17,7 @@ const today = () => new Date().toLocaleDateString('sv')
 const longDate = iso => new Date(iso + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 const newId = () => crypto.randomUUID()
 
-const VERSION = '27'
+const VERSION = '28'
 const COLORS = { blue: 'Bleu', orange: 'Orange', pink: 'Rose', teal: 'Turquoise', purple: 'Violet', green: 'Vert', red: 'Rouge', brown: 'Marron' }
 const SORTS = { recent: 'Ajout récent', title: 'Titre', author: 'Auteur', series: 'Série et tome' }
 
@@ -235,9 +235,9 @@ let layout = localStorage.getItem('affichage') === 'mosaique' ? 'mosaique' : 'li
 const tile = book => `<button class="book-tile" data-act="book" data-id="${esc(book.id)}">${cover(book)}
   <b>${esc(book.title)}</b>${seriesLine(book) ? `<span class="muted">${esc(seriesLine(book))}</span>` : ''}</button>`
 
-// Glisser à droite : supprimer. Glisser à gauche : marquer comme lu (ou non lu).
+// Glisser à gauche : marquer comme lu (ou non lu). Glisser à droite ramène à la page précédente, comme partout.
 const row = (book, showRead = false) => `<div class="row swipe" data-id="${esc(book.id)}">
-  <div class="behind" aria-hidden="true"><span class="del">Supprimer</span><span class="mark">${book.type === 'objet' ? (book.read ? 'Je le veux' : "Je l'ai") : book.read ? `Non ${words(book).read}` : cap(words(book).read)}</span></div>
+  <div class="behind" aria-hidden="true"><span class="mark">${book.type === 'objet' ? (book.read ? 'Je le veux' : "Je l'ai") : book.read ? `Non ${words(book).read}` : cap(words(book).read)}</span></div>
   <div class="slide"><button class="open" data-act="book" data-id="${esc(book.id)}">${cover(book)}<span class="text">
     <b>${esc(book.title)}</b>
     ${seriesLine(book) ? `<span>${esc(seriesLine(book))}</span>` : ''}
@@ -552,7 +552,7 @@ function tvLines(item) {
 const tvRow = item => {
   const next = item.tvmaze && item.nextKey
   return `<div class="row swipe tv" data-id="${esc(item.id)}">
-  <div class="behind" aria-hidden="true"><span class="del">Supprimer</span><span class="mark">${next ? 'Épisode vu' : item.tvmaze ? '' : item.read ? 'Non vu' : 'Vu'}</span></div>
+  <div class="behind" aria-hidden="true"><span class="mark">${next ? 'Épisode vu' : item.tvmaze ? '' : item.read ? 'Non vu' : 'Vu'}</span></div>
   <div class="slide"><button class="open" data-act="book" data-id="${esc(item.id)}">${cover(item)}<span class="text">
     <b>${esc(item.title)}</b>${tvLines(item)}
   </span></button>${next ? `<button class="tick" data-act="next-ep" data-id="${esc(item.id)}" aria-label="Marquer ${esc(item.nextLabel.split(' · ')[0])} comme vu">${icon('check')}</button>` : ''}</div>
@@ -759,6 +759,8 @@ function openSheet(dialog, html, setup) {
     const rescueToast = () => { if (dialog.contains($('#toast'))) document.body.append($('#toast')) }
     rescueToast()
     dialog.innerHTML = html
+    dialog.unsaved = false
+    dialog.oninput = event => { if (event.target.form && event.target.type !== 'search') dialog.unsaved = true }
     let finished = false
     const close = result => {
       if (finished) return
@@ -1190,59 +1192,90 @@ async function removeBook(book) {
   return true
 }
 
-// ---------- Glisser un livre de la liste ----------
+// ---------- Glisser : à droite pour revenir, à gauche pour marquer un livre ----------
+
+// Onglets déjà vus, pour revenir au précédent.
+const trail = []
+const here = () => ({ tab, lastTab, openSeries, openCollection, search, y: scrollY })
+/** Ce que fait « revenir » à cet endroit, ou null s'il n'y a rien avant. */
+function wayBack(target) {
+  const dialog = target.closest('dialog[open]')
+  if (dialog) return { page: dialog, go: () => $('[data-close], [data-scan=close]', dialog)?.click() }
+  if (!$('#view').contains(target) && target.closest('#tabs, #toast')) return null
+  const button = $('#view .back')
+  if (button) return { page: $('#view'), go: () => button.isConnected ? button.click() : $('#view .back')?.click() }
+  if (!trail.length) return null
+  return { page: $('#view'), go() {
+    const place = trail.pop()
+    ;({ tab, lastTab, openSeries, openCollection, search } = place)
+    render()
+    scrollTo(0, place.y)
+  } }
+}
 
 let swipe = null
 let swiped = false
 const SWIPE = 90
 document.addEventListener('pointerdown', event => {
+  if (swipe || !event.isPrimary || event.button > 0 || event.target.closest('input, textarea, select, .chips')) return
   const line = event.target.closest('#results .swipe')
-  if (!line || swipe || event.button > 0) return
-  swipe = { line, slide: $('.slide', line), id: line.dataset.id, pointer: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, sideways: null }
+  swipe = { target: event.target, line, id: line?.dataset.id, pointer: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, moving: null, back: null }
 })
 document.addEventListener('pointermove', event => {
   if (!swipe || event.pointerId !== swipe.pointer) return
   const dx = event.clientX - swipe.x
   const dy = event.clientY - swipe.y
-  // Le premier mouvement net décide : de côté, on glisse le livre ; vers le haut ou le bas, la page défile.
-  if (swipe.sideways === null && Math.hypot(dx, dy) > 10) {
-    swipe.sideways = Math.abs(dx) > Math.abs(dy) * 1.3
-    if (!swipe.sideways) return (swipe = null)
-    swipe.line.setPointerCapture?.(event.pointerId)
-    swipe.line.classList.add('moving')
+  // Le premier mouvement net décide : de côté, on glisse ; vers le haut ou le bas, la page défile.
+  if (swipe.nowhere) return
+  if (!swipe.moving) {
+    if (Math.hypot(dx, dy) <= 10) return
+    const sideways = Math.abs(dx) > Math.abs(dy) * 1.3
+    if (sideways && dx > 0) { swipe.back = wayBack(swipe.target); swipe.moving = swipe.back?.page }
+    else if (sideways && swipe.line) swipe.moving = $('.slide', swipe.line)
+    if (!sideways) return (swipe = null)
+    if (!swipe.moving) return (swipe.nowhere = true)
+    ;(swipe.back ? swipe.moving : swipe.line).setPointerCapture?.(event.pointerId)
+    ;(swipe.back ? swipe.moving : swipe.line).classList.add('moving')
   }
-  if (!swipe.sideways) return
-  swipe.dx = dx
-  swipe.slide.style.transform = `translateX(${dx}px)`
-  swipe.line.classList.toggle('to-delete', dx > 0)
-  swipe.line.classList.toggle('armed', Math.abs(dx) > SWIPE)
+  // On ne change pas de geste en route : une ligne ne part qu'à gauche, une page qu'à droite.
+  swipe.dx = swipe.back ? Math.max(0, dx) : Math.min(0, dx)
+  swipe.moving.style.transform = `translateX(${swipe.dx}px)`
+  if (!swipe.back) swipe.line.classList.toggle('armed', -swipe.dx > SWIPE)
 })
 const endSwipe = async event => {
   if (!swipe || event.pointerId !== swipe.pointer) return
-  const { line, slide, id, dx, sideways } = swipe
+  const { line, id, dx, moving, back, nowhere } = swipe
   swipe = null
-  if (!sideways) return
-  // Le doigt levé après un glissement ne doit pas ouvrir la fiche.
+  if (!moving && !nowhere) return
+  // Le doigt levé après un glissement ne doit rien ouvrir.
   swiped = true
   setTimeout(() => { swiped = false }, 400)
-  line.classList.remove('moving', 'armed')
-  const book = books.find(b => b.id === id)
-  const done = event.type === 'pointerup' && Math.abs(dx) > SWIPE && book
-  slide.style.transform = done && dx > 0 ? 'translateX(100%)' : ''
+  if (nowhere) return
+  const done = event.type === 'pointerup' && Math.abs(dx) > SWIPE
+  moving.classList.remove('moving')
+  line?.classList.remove('moving', 'armed')
+  moving.style.transform = ''
   if (!done) return
-  if (dx > 0) {
-    if (!await removeBook(book)) slide.style.transform = ''
-  } else {
-    if (book.type === 'tv' && book.tvmaze) return markNext(book)
-    await saveBook({ ...book, read: !book.read, seenDate: book.type === 'film' && !book.read ? today() : book.seenDate })
-    toast(book.type === 'objet' ? (book.read ? 'Déplacé dans « Je le veux »' : 'Ajouté à votre collection')
-      : book.read ? `Marqué comme non ${words(book).read}` : `Marqué comme ${words(book).read}`)
+  if (back) {
+    // Un formulaire commencé ne se perd pas d'un geste.
+    if (moving.unsaved) return toast('Touchez « Annuler » pour fermer sans enregistrer.')
+    swiped = false
+    back.go()
+    // Le toucher qui termine le geste arrive juste après.
+    swiped = true
+    return
   }
+  const book = books.find(b => b.id === id)
+  if (!book) return
+  if (book.type === 'tv' && book.tvmaze) return markNext(book)
+  await saveBook({ ...book, read: !book.read, seenDate: book.type === 'film' && !book.read ? today() : book.seenDate })
+  toast(book.type === 'objet' ? (book.read ? 'Déplacé dans « Je le veux »' : 'Ajouté à votre collection')
+    : book.read ? `Marqué comme non ${words(book).read}` : `Marqué comme ${words(book).read}`)
 }
 document.addEventListener('pointerup', endSwipe)
 document.addEventListener('pointercancel', endSwipe)
 document.addEventListener('click', event => {
-  if (swiped && event.target.closest('#results .swipe')) { event.preventDefault(); event.stopImmediatePropagation() }
+  if (swiped) { event.preventDefault(); event.stopImmediatePropagation() }
 }, true)
 
 /** Nombre de tomes parus d'une série : enregistré sur chacun de ses tomes. */
@@ -1771,8 +1804,10 @@ const actions = {
 document.addEventListener('click', event => {
   const button = event.target.closest('[data-act], [data-tab]')
   if (!button) return
-  if (button.dataset.tab) { if (tab !== button.dataset.tab) search = ''; tab = lastTab = button.dataset.tab; openSeries = openCollection = ''; render(); scrollTo(0, 0) }
-  else actions[button.dataset.act](button.dataset.id)
+  if (button.dataset.tab) {
+    if (tab !== button.dataset.tab) { if (tab !== 'backup') trail.push(here()); search = '' }
+    tab = lastTab = button.dataset.tab; openSeries = openCollection = ''; render(); scrollTo(0, 0)
+  } else actions[button.dataset.act](button.dataset.id)
 })
 document.addEventListener('input', event => {
   if (event.target.id !== 'search') return

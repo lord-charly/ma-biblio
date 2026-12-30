@@ -56,7 +56,7 @@ Livres, films et séries sont dans le même stockage ; films, séries et objets 
 - Collections : objets (figurines, vinyles…) avec photo, rangés dans des rubriques créées par l'utilisateur, « Ma collection » / « Je le veux ». Ce sont des éléments `type: 'objet'` ; leur rubrique a `scope: 'objet'`. « Ajouter une collection » cherche dans les catalogues ; la rubrique garde alors `catalog` (source, pages, série) et chaque objet ajouté garde `ref`, ce qui permet de lister « Je ne l'ai pas ». Pas de base gratuite trouvée pour les autres personnages POP MART.
 - Rubriques : chaque onglet a les siennes (livres sans `scope`, `'film'`, `'tv'`, `'objet'`), avec un bouton « + Rubrique » en haut ; toucher la pastille choisie la modifie. Toutes sont aussi gérées dans Compte.
 - Tomes pas achetés : titre par Wikidata, couverture par la BnF, un tome à la fois (la BnF bloque les demandes trop rapprochées).
-- Livres : glisser à droite supprime, glisser à gauche marque lu ou non lu. Pas de pastille ni de coche dans la liste.
+- Partout : glisser à droite revient à la page précédente (ferme la fiche, quitte la série, la collection ou le compte, sinon revient à l'onglet précédent) ; un formulaire modifié ne se ferme pas ainsi. Glisser une ligne à gauche marque lu ou non lu. On supprime depuis la fiche. Pas de pastille ni de coche dans la liste.
 - Films et séries : suivi inspiré de l'app Bingers, épisode par épisode.
 - Titres japonais affichés « traduction française (original) ».
 - La caméra reste en veille entre deux scans pour limiter les demandes d'autorisation.
